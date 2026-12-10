@@ -1,0 +1,11 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+sqlalchemy>=2.0
+python-dotenv>=1.0
+pydantic>=2.6
+langchain-core>=0.3
+langchain-groq>=0.2
+crewai[litellm]>=0.100
+# psycopg2-binary    # only if you use PostgreSQL in DATABASE_URL
+pytest>=8
+httpx>=0.27

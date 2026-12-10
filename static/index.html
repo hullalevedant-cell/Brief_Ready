@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BriefReady</title>
+<style>
+:root{--bg:#f4f3ef;--card:#fff;--ink:#1c1f24;--mut:#6a707a;--line:#e4e1d9;--acc:#2f5d50;--accfg:#fff;--soft:#f0efe9;--shadow:0 1px 2px #0000000d,0 4px 14px #00000008;
+--ok:#1f7a4d;--okbg:#e4f3ea;--warn:#946200;--warnbg:#fff3d1;--miss:#b3261e;--missbg:#fde7e5;--aw:#2b4a8b;--awbg:#e6edfb;--done:#555;--donebg:#ebebeb}
+@media(prefers-color-scheme:dark){:root{--bg:#121417;--card:#1b1e23;--ink:#ecebe6;--mut:#9a9fa8;--line:#2d3138;--acc:#7fc4ae;--accfg:#0e1f19;--soft:#23272d;--shadow:0 1px 2px #0006;
+--ok:#6fd49d;--okbg:#17301f;--warn:#e8b64a;--warnbg:#332a10;--miss:#ff8f86;--missbg:#3a1d1b;--aw:#9db8f2;--awbg:#1b2640;--done:#bbb;--donebg:#2b2e33}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:18px 16px 70px}
+h1{font:700 26px Georgia,serif;margin:0;cursor:pointer}h1 span{color:var(--acc)}
+h2{font-size:16px;margin:0 0 10px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.chip{font-size:12px;color:var(--mut);background:var(--card);border:1px solid var(--line);border-radius:99px;padding:4px 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px;box-shadow:var(--shadow)}
+button,select,input,textarea{font:inherit;color:var(--ink)}
+button{cursor:pointer;border-radius:9px;border:1px solid var(--line);background:var(--card);padding:7px 13px}
+button:hover{border-color:var(--acc)}
+button.p{background:var(--acc);color:var(--accfg);border-color:var(--acc);font-weight:600}
+button.ghost{background:none;border-color:transparent;color:var(--mut)}button.ghost:hover{color:var(--ink);border-color:var(--line)}
+button.s{padding:2px 9px;font-size:12.5px}button:disabled{opacity:.55;cursor:wait}
+input,select,textarea{background:var(--soft);border:1px solid var(--line);border-radius:9px;padding:8px 10px;width:100%}
+input:focus,select:focus,textarea:focus,.val:focus{outline:2px solid var(--acc);outline-offset:1px}
+textarea{min-height:120px;resize:vertical}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.grow{flex:1;min-width:140px}.sp{justify-content:space-between}
+.mut{color:var(--mut);font-size:13px}
+.badge{font:700 10.5px system-ui;padding:3px 8px;border-radius:99px;text-transform:uppercase;letter-spacing:.03em;white-space:nowrap}
+.b-confirmed{background:var(--okbg);color:var(--ok)}.b-unclear{background:var(--warnbg);color:var(--warn)}.b-missing{background:var(--missbg);color:var(--miss)}
+.b-awaiting{background:var(--awbg);color:var(--aw)}.b-done{background:var(--donebg);color:var(--done)}
+.bar{height:9px;background:var(--soft);border-radius:9px;overflow:hidden}.bar i{display:block;height:100%;background:var(--acc);border-radius:9px;transition:width .4s}
+.steps{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.step{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--mut);background:var(--card);border:1px solid var(--line);border-radius:99px;padding:5px 12px 5px 6px}
+.step b{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--soft);font-size:11px}
+.step.on{color:var(--ink);border-color:var(--acc)}.step.on b{background:var(--acc);color:var(--accfg)}.step.done b{background:var(--okbg);color:var(--ok)}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0 2px}
+.tile{background:var(--soft);border-radius:10px;padding:9px 12px}.tile b{display:block;font-size:22px;line-height:1.1}.tile span{font-size:12px;color:var(--mut)}
+.cols{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:16px;align-items:start}
+@media(max-width:920px){.cols{grid-template-columns:1fr}.tiles{grid-template-columns:repeat(2,1fr)}}
+.chips{display:flex;gap:6px;margin:6px 0 10px;flex-wrap:wrap}
+.fc{border:1px solid var(--line);background:var(--soft);border-radius:99px;padding:3px 12px;font-size:13px}.fc.on{background:var(--acc);color:var(--accfg);border-color:var(--acc)}
+.frow{padding:11px 12px;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;margin-bottom:8px}
+.frow.s-confirmed{border-left-color:var(--ok)}.frow.s-unclear{border-left-color:var(--warn)}.frow.s-missing{border-left-color:var(--miss)}.frow.s-awaiting{border-left-color:var(--aw)}.frow.s-done{border-left-color:var(--done)}
+.fhead{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.fhead .push{margin-left:auto}
+.val{min-height:26px;border-radius:7px;padding:3px 6px;margin:4px -6px 0;font-size:15px}
+.val:hover{background:var(--soft)}.val:empty::before{content:attr(data-ph);color:var(--mut);font-style:italic}
+.q{display:block;color:var(--mut);font-style:italic;font-size:13px;margin:2px 0 0;border-left:3px solid var(--line);padding-left:8px}
+.warnq{color:var(--warn)}
+.banner{padding:10px 12px;border-radius:10px;background:var(--warnbg);color:var(--warn);margin-bottom:14px}.err{background:var(--missbg);color:var(--miss)}
+.item{border-top:1px solid var(--line);padding:10px 0}.item:first-of-type{border-top:0}
+pre{white-space:pre-wrap;margin:6px 0 0;font:inherit}
+details summary{cursor:pointer;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}.proj{cursor:pointer;margin:0}.proj:hover{border-color:var(--acc)}
+.empty{text-align:center;color:var(--mut);padding:26px 10px}
+</style></head><body><div class="wrap" id="app"></div>
+<script>
+const $app=document.getElementById('app');let CFG={},PW=sessionStorage.getItem('pw')||'';
+const mount=(...k)=>$app.replaceChildren(...k.flat(Infinity).filter(Boolean));
+function el(t,p,...k){const e=document.createElement(t);for(const [a,v] of Object.entries(p||{})){if(a==='class')e.className=v;else if(a.startsWith('on'))e[a]=v;else if(v!==false&&v!=null)e.setAttribute(a,v)}
+for(const c of k.flat(Infinity)){if(c==null||c===false)continue;e.append(c.nodeType?c:document.createTextNode(String(c)))}return e}
+async function api(path,opt={}){const r=await fetch('/api'+path,{method:opt.method||'GET',headers:{'Content-Type':'application/json','X-Team-Password':PW},body:opt.body!==undefined?JSON.stringify(opt.body):undefined});
+if(r.status===401){login(!!PW);throw new Error('login')}
+const txt=await r.text();let d;try{d=JSON.parse(txt)}catch{d=txt}
+if(!r.ok)throw new Error((d&&d.detail)||txt||r.statusText);return d}
+function toast(msg,bad){const t=el('div',{class:'banner'+(bad?' err':''),style:'position:fixed;right:14px;bottom:14px;max-width:380px;z-index:9;box-shadow:0 6px 20px #0005;margin:0'},msg);document.body.append(t);setTimeout(()=>t.remove(),bad?8000:2800)}
+async function act(btn,fn){if(btn)btn.disabled=true;try{await fn()}catch(e){if(e.message!=='login')toast(e.message,true)}finally{if(btn)btn.disabled=false}}
+function copy(txt,btn){const ok=()=>{const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=o,1400)};
+const fb=()=>{const a=el('textarea');a.value=txt;document.body.append(a);a.select();try{document.execCommand('copy')}catch{}a.remove();ok()};
+try{navigator.clipboard.writeText(txt).then(ok,fb)}catch{fb()}}
+const badge=s=>el('span',{class:'badge b-'+s},s==='awaiting'?'awaiting customer':s);
+const OPEN=['missing','unclear','awaiting'];
+
+function login(retry){mount(el('div',{class:'card',style:'max-width:360px;margin:70px auto'},el('h1',{},'Brief',el('span',{},'Ready')),el('p',{class:'mut'},retry?'Wrong password. Try again.':'Enter the team password.'),
+el('input',{type:'password',id:'pw',placeholder:'Team password',onkeydown:e=>e.key==='Enter'&&document.getElementById('go').click()}),el('p'),el('button',{class:'p',id:'go',onclick:()=>{PW=document.getElementById('pw').value;sessionStorage.setItem('pw',PW);route()}},'Sign in')))}
+
+async function route(){
+  try{CFG=await api('/config');if(CFG.auth_required)await api('/check')}catch(e){if(e.message==='login')return;mount(el('div',{class:'banner err'},e.message));return}
+  const m=location.hash.match(/^#\/p\/(\d+)/);m?project(+m[1]):dashboard()}
+window.onhashchange=route;
+
+const header=sub=>el('div',{class:'top'},el('div',{},el('h1',{onclick:()=>location.hash='#/'},'Brief',el('span',{},'Ready')),sub&&el('div',{class:'mut'},sub)),
+  el('span',{class:'chip'},CFG.llm_ready?`AI: Groq ${CFG.model}`:'AI not set up'));
+const keyBanner=()=>!CFG.llm_ready&&el('div',{class:'banner'},'GROQ_API_KEY is empty. Add it to your .env file and restart the server. You can still create projects and edit fields by hand.');
+
+async function dashboard(){
+  const [list,types]=await Promise.all([api('/projects'),api('/templates')]);
+  const name=el('input',{placeholder:'Project name (e.g. Bakery website)'}),cust=el('input',{placeholder:'Customer name'}),cmail=el('input',{placeholder:'Customer email (optional)'}),
+    type=el('select',{},types.map(t=>el('option',{value:t.key},`${t.label} (${t.fields} fields)`)));
+  const create=el('button',{class:'p',onclick:e=>act(e.target,async()=>{const p=await api('/projects',{method:'POST',body:{name:name.value,type:type.value,customer:cust.value,customer_email:cmail.value}});location.hash='#/p/'+p.id})},'Create project');
+  mount(header('All projects'),keyBanner(),
+    el('div',{class:'card'},el('h2',{},'New project'),el('div',{class:'row'},el('div',{class:'grow'},name),el('div',{class:'grow'},cust),el('div',{class:'grow'},cmail),el('div',{class:'grow'},type),create)),
+    list.length?el('div',{class:'grid'},list.map(p=>{const s=p.summary,c=s.counts;return el('div',{class:'card proj',onclick:()=>location.hash='#/p/'+p.id},
+      el('div',{class:'row sp'},el('b',{},p.name),s.ready?el('span',{class:'badge b-confirmed'},'ready'):null),
+      el('div',{class:'mut'},p.type_label+(p.customer?' for '+p.customer:'')),el('div',{style:'margin:10px 0 6px'},el('div',{class:'bar'},el('i',{style:`width:${s.progress}%`}))),
+      el('div',{class:'mut'},`${s.required_closed} of ${s.required} required fields confirmed`),
+      el('div',{class:'row',style:'margin-top:8px'},c.missing?el('span',{class:'badge b-missing'},c.missing+' missing'):null,c.unclear?el('span',{class:'badge b-unclear'},c.unclear+' unclear'):null,c.awaiting?el('span',{class:'badge b-awaiting'},c.awaiting+' awaiting'):null,p.pending?el('span',{class:'badge b-unclear'},p.pending+' to approve'):null))})):el('div',{class:'card empty'},'No projects yet. Create one above.'))}
+
+async function project(id){
+  const S={P:await api('/projects/'+id),last:null,text:'',kind:'',filter:'all'};
+  const set=p=>{S.P=p;draw()};
+  const run=(path,method,body)=>api(path,{method,body}).then(set);
+
+  function stepper(){const P=S.P,s=P.summary;const cur=s.ready?5:P.emails.some(e=>e.sent)?4:P.emails.length?3:P.messages.length?2:1;
+    const names=['Paste request','Review fields','Confirmation email','Customer reply','Ready to build'];
+    return el('div',{class:'steps'},names.map((n,i)=>el('div',{class:'step'+(i+1===cur?' on':'')+(i+1<cur?' done':'')},el('b',{},i+1<cur?'\u2713':String(i+1)),n)))}
+
+  function topCard(){const P=S.P,s=P.summary,c=s.counts;
+    return el('div',{class:'card'},el('div',{class:'row sp'},el('div',{},el('h2',{style:'margin:0;font-size:20px'},P.name),el('div',{class:'mut'},`${P.type_label}${P.customer?' for '+P.customer:''}`)),
+      el('div',{class:'row'},el('button',{onclick:()=>location.hash='#/'},'All projects'),el('button',{onclick:e=>act(e.target,async()=>copy(await api(`/projects/${id}/brief`),e.target))},'Copy brief'),
+        el('button',{class:'ghost',onclick:e=>act(e.target,async()=>{if(confirm('Delete this project?')){await api('/projects/'+id,{method:'DELETE'});location.hash='#/'}})},'Delete'))),
+      el('div',{style:'margin:14px 0 4px'},el('div',{class:'bar'},el('i',{style:`width:${s.progress}%`}))),
+      el('div',{class:'mut'},`${s.required_closed} of ${s.required} required fields confirmed`+(s.ready?'  |  Ready to build':'')),
+      el('div',{class:'tiles'},[['Confirmed',c.confirmed+c.done,'ok'],['Unclear',c.unclear,'warn'],['Awaiting customer',c.awaiting,'aw'],['Missing',c.missing,'miss']].map(([l,n,k])=>el('div',{class:'tile'},el('b',{style:`color:var(--${k})`},String(n)),el('span',{},l)))))}
+
+  function fieldsCard(){const P=S.P;
+    const isOpen=f=>OPEN.includes(f.status),nOpen=P.fields.filter(isOpen).length,nDone=P.fields.length-nOpen;
+    const list=P.fields.filter(f=>S.filter==='all'||(S.filter==='open'?isOpen(f):!isOpen(f)));
+    const chip=(k,l)=>el('button',{class:'fc'+(S.filter===k?' on':''),onclick:()=>{S.filter=k;draw()}},l);
+    return el('div',{class:'card'},el('h2',{},'Requirements checklist'),el('div',{class:'mut'},'Click any value to edit it. Quotes show the customer\u2019s own words.'),
+      el('div',{class:'chips'},chip('all',`All (${P.fields.length})`),chip('open',`Needs attention (${nOpen})`),chip('closed',`Confirmed (${nDone})`)),
+      list.length?list.map(f=>{const v=el('div',{class:'val',contenteditable:'true',spellcheck:'false','data-ph':'Click to add a value'},f.value);
+        v.onblur=()=>{if(v.textContent.trim()!==f.value)act(null,()=>run(`/projects/${id}/fields/${f.key}`,'PATCH',{value:v.textContent}))};
+        return el('div',{class:'frow s-'+f.status},el('div',{class:'fhead'},el('b',{},f.label),f.required?null:el('span',{class:'mut'},'optional'),badge(f.status),
+          (f.status==='confirmed'||f.status==='done')?el('button',{class:'ghost s push',onclick:e=>act(e.target,()=>run(`/projects/${id}/fields/${f.key}`,'PATCH',{status:f.status==='done'?'confirmed':'done'}))},f.status==='done'?'Undo done':'Mark done'):null),
+          v,f.quote?el('span',{class:'q'},'\u201c'+f.quote+'\u201d'):null,f.note&&f.status==='unclear'?el('span',{class:'q warnq'},'Vague: '+f.note):null,!f.value?el('div',{class:'mut'},f.hint):null)}):el('div',{class:'empty'},'Nothing here.'))}
+
+  function pasteCard(){const box=el('textarea',{placeholder:'Paste the customer\u2019s email or chat message here...'});box.value=S.text;box.oninput=()=>S.text=box.value;
+    const kind=el('select',{style:'width:auto',onchange:e=>S.kind=e.target.value},[['','Auto-detect'],['request','New request'],['reply','Customer reply']].map(([v,l])=>el('option',{value:v,selected:v===S.kind},l)));
+    const go=el('button',{class:'p',onclick:e=>act(e.target,async()=>{if(!box.value.trim())return toast('Paste a message first',true);e.target.textContent='Reading...';
+      const r=await api(`/projects/${id}/messages`,{method:'POST',body:{text:box.value,kind:S.kind||null}});S.text='';S.last=r.result;set(r.project);
+      toast(r.result.applied.length?`${r.result.applied.length} field(s) filled`:'No fields could be filled from this message')}).finally(()=>{go.textContent='Parse with AI'})},'Parse with AI');
+    return el('div',{class:'card'},el('h2',{},S.P.messages.length?'Paste a customer reply or new message':'Paste the customer\u2019s request'),box,el('div',{class:'row',style:'margin-top:10px'},go,kind))}
+
+  function resultCard(){const r=S.last;if(!r)return null;
+    return el('div',{class:'card'},el('h2',{},'Last message result'),
+      r.applied.length?el('div',{class:'row'},r.applied.map(a=>el('span',{class:'badge b-'+a.status,title:a.value},a.label))):el('div',{class:'mut'},'No fields were filled.'),
+      r.pending.length?el('div',{class:'mut',style:'margin-top:8px'},`${r.pending.length} item(s) are waiting for your approval.`):null,
+      r.discarded.length?el('div',{class:'mut',style:'margin-top:8px'},'Dropped (the quote was not in the message): '+r.discarded.map(d=>d.label||d.key).join(', ')):null)}
+
+  function approvalsCard(){const P=S.P;if(!P.pending.length)return null;
+    return el('div',{class:'card',style:'border-color:var(--warn)'},el('h2',{},`Needs your approval (${P.pending.length})`),el('div',{class:'mut'},'The AI never changes these on its own.'),
+      P.pending.map(c=>{const val=el('input',{value:c.new,placeholder:'Value to confirm'});return el('div',{class:'item'},el('div',{class:'row'},el('b',{},c.label),el('span',{class:'badge b-unclear'},c.kind)),el('div',{class:'mut'},c.reason),
+        c.key?el('div',{class:'mut'},'Current: '+(c.old||'(empty)')):null,c.quote?el('span',{class:'q'},'\u201c'+c.quote+'\u201d'):null,c.key?el('div',{style:'margin:8px 0'},val):null,
+        el('div',{class:'row',style:'margin-top:6px'},el('button',{class:'p s',onclick:e=>act(e.target,()=>run(`/projects/${id}/changes/${c.id}/approve`,'POST',{value:c.key?val.value:null}))},c.key?'Approve':'Got it'),
+          c.key?el('button',{class:'s',onclick:e=>act(e.target,()=>run(`/projects/${id}/changes/${c.id}/reject`,'POST',{}))},'Reject'):null))}))}
+
+  function emailCard(){const P=S.P,e0=P.emails[0];let sub,body;
+    const em=el('input',{placeholder:'customer@example.com',value:P.customer_email||''});
+    const save=()=>api('/emails/'+e0.id,{method:'PUT',body:{subject:sub.value,body:body.value}});
+    const card=el('div',{class:'card'},el('h2',{},'Confirmation email'),
+      el('div',{class:'row',style:'margin-bottom:10px'},el('div',{class:'grow'},em),
+        el('button',{onclick:e=>act(e.target,async()=>{set(await api('/projects/'+id,{method:'PATCH',body:{customer_email:em.value}}));toast('Email address saved')})},'Save address'),
+        CFG.imap_ready?el('button',{onclick:e=>act(e.target,async()=>{const r=await api(`/projects/${id}/replies/check`,{method:'POST'});S.last=null;set(r.project);toast(r.check.new_replies?`${r.check.new_replies} new reply read`:'No new replies')})},'Check for reply'):null),
+      el('div',{class:'row'},el('button',{class:'p',onclick:e=>act(e.target,()=>run(`/projects/${id}/email/draft`,'POST'))},e0?'Draft a new email':'Draft confirmation email'),el('span',{class:'mut'},'Asks about everything still missing or unclear.')),
+      e0?el('div',{style:'margin-top:12px'},el('div',{class:'mut',style:'margin-bottom:6px'},`Round ${e0.round}`+(e0.sent?' (sent)':' (draft)')+(e0.llm_used?'':' | AI unavailable, plain template used')),
+        sub=el('input',{value:e0.subject}),el('div',{style:'height:8px'}),body=el('textarea',{style:'min-height:300px'}),
+        el('div',{class:'row',style:'margin-top:10px'},el('button',{onclick:e=>copy(`Subject: ${sub.value}\n\n${body.value}`,e.target)},'Copy email'),
+          el('button',{onclick:e=>act(e.target,async()=>{await save();toast('Saved')})},'Save edits'),
+          e0.sent||!CFG.smtp_ready?null:el('button',{class:'p',onclick:e=>act(e.target,async()=>{await save();set(await api(`/emails/${e0.id}/send`,{method:'POST'}));toast('Email sent')})},'Send email'),
+          e0.sent?null:el('button',{onclick:e=>act(e.target,async()=>{await save();set(await api(`/emails/${e0.id}/sent`,{method:'POST'}))})},CFG.smtp_ready?'Mark as sent (sent it myself)':'Mark as sent'))):null);
+    if(body)body.value=e0.body;return card}
+
+  function logs(){const P=S.P;return [
+    el('details',{class:'card'},el('summary',{},`Change history (${P.history.length})`),P.history.map(c=>el('div',{class:'item mut'},`${new Date(c.at).toLocaleString()}  |  ${c.label}: `,c.old?el('s',{},c.old):'(empty)',' to ',el('b',{},c.new||'(empty)'),`  [${c.kind}, ${c.status}]`+(c.reason?' '+c.reason:'')))),
+    el('details',{class:'card'},el('summary',{},`Original messages (${P.messages.length})`),P.messages.map(m=>el('div',{class:'item'},el('span',{class:'badge b-awaiting'},m.kind),' ',el('span',{class:'mut'},new Date(m.at).toLocaleString()),el('pre',{},m.text))))]}
+
+  function draw(){const P=S.P;
+    mount(header(null),keyBanner(),stepper(),topCard(),
+      el('div',{class:'cols'},el('div',{},fieldsCard(),logs()),el('div',{},approvalsCard(),pasteCard(),resultCard(),emailCard())))}
+  draw()}
+route();
+</script></body></html>
