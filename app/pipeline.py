@@ -2,7 +2,7 @@
 import json
 from sqlalchemy.orm import Session
 from . import crews, extraction, mailer, verify
-from .db import Change, EmailDraft, Field, Message, Project
+from .db import Change, EmailDraft, Field, Message, Project, now
 from .templates_data import LIB, TYPES
 
 OPEN = ("missing", "unclear", "awaiting")
@@ -59,10 +59,10 @@ def _apply(db, p, f: Field, value, quote, msg_id, status, kind="auto", reason=""
     f.value, f.quote, f.status, f.source_message_id, f.note = value, quote, status, msg_id, note
 
 
-def _pending(db, p, f: Field | None, item, msg_id, kind, reason):
+def _pending(db, p, f: Field | None, item, msg_id, kind, reason, actor_name: str = ""):
     return _log(db, p, field_key=f.key if f else "", old_value=f.value if f else "",
                 new_value=item.value if item else "", quote=item.quote if item else "",
-                message_id=msg_id, kind=kind, status="pending", reason=reason)
+                message_id=msg_id, kind=kind, status="pending", reason=reason, actor_name=actor_name)
 
 
 # ---------- questions that were sent to the customer most recently ----------
@@ -77,7 +77,18 @@ def _qtext(qs):
 
 
 # ---------- steps 3 to 6 and 9: message in, fields out ----------
-def process_message(db: Session, p: Project, text: str, kind: str | None = None, ext_id: str = "") -> dict:
+def process_message(
+    db: Session,
+    p: Project,
+    text: str,
+    kind: str | None = None,
+    ext_id: str = "",
+    require_approval: bool = False,
+    pending_kind: str = "",
+    pending_prefix: str = "",
+    actor_name: str = "",
+    commit: bool = True,
+) -> dict:
     text = text.strip()
     if not text:
         raise ValueError("The message is empty.")
@@ -114,7 +125,15 @@ def process_message(db: Session, p: Project, text: str, kind: str | None = None,
         v = verdicts.get(it.key)
         clear = it.clarity == "clear" and not (v and v.verdict == "ambiguous")
         why = (v.reason if v and v.verdict == "ambiguous" else it.vague_reason) or "Wording is vague"
-        if f.status in CLOSED:
+        if require_approval:
+            if f.status in CLOSED and verify.same_value(f.value, it.value):
+                continue
+            k_out = pending_kind or ("conflict" if f.status in CLOSED else "ambiguous")
+            base_why = "New message differs from the value already confirmed" if f.status in CLOSED else (why if not clear else "Requested by customer")
+            r_out = f"{pending_prefix}: {base_why}" if pending_prefix else base_why
+            _pending(db, p, f, it, msg.id, k_out, r_out, actor_name=actor_name)
+            res["pending"].append({"key": f.key, "label": f.label, "kind": k_out})
+        elif f.status in CLOSED:
             if verify.same_value(f.value, it.value):
                 continue
             c = _pending(db, p, f, it, msg.id, "conflict", "New message differs from the value already confirmed")
@@ -128,10 +147,98 @@ def process_message(db: Session, p: Project, text: str, kind: str | None = None,
         else:
             _pending(db, p, f, it, msg.id, "ambiguous", why)
             res["pending"].append({"key": f.key, "label": f.label, "kind": "ambiguous"})
-    if general and not ext.items:
+    if general and not ext.items and not require_approval:
         _pending(db, p, None, None, msg.id, "ambiguous", "The reply only agrees in general terms. No fields were changed.")
         res["pending"].append({"key": "", "label": "General reply", "kind": "ambiguous"})
+    if commit:
+        db.commit()
+    res["summary"] = summarize(p)
+    return res
+
+
+def confirm_brief(db: Session, p: Project) -> Project:
+    if p.customer_confirmed_at is not None and p.status == "customer_confirmed":
+        return p
+    old_status = p.status or "draft"
+    p.customer_confirmed_at = now()
+    p.status = "customer_confirmed"
+    _log(
+        db,
+        p,
+        field_key="",
+        old_value=old_status,
+        new_value="Confirmed by Customer",
+        kind="customer_confirm",
+        status="applied",
+        reason="Confirmed by Customer",
+        actor_name=p.customer or "Customer",
+    )
     db.commit()
+    db.refresh(p)
+    return p
+
+
+def request_customer_change(db: Session, p: Project, message: str) -> dict:
+    text = (message or "").strip()
+    if not text:
+        raise ValueError("Message cannot be empty.")
+    actor = p.customer or "Customer"
+    sp = db.begin_nested()
+    try:
+        res = process_message(
+            db,
+            p,
+            text,
+            kind="reply",
+            require_approval=True,
+            pending_kind="customer_change_request",
+            pending_prefix="Customer Change Request",
+            actor_name=actor,
+            commit=False,
+        )
+        msg_id = res["message_id"]
+        sp.commit()
+    except Exception:
+        sp.rollback()
+        msg = Message(project_id=p.id, kind="reply", text=text)
+        db.add(msg)
+        db.flush()
+        msg_id = msg.id
+        res = {"message_id": msg.id, "kind": "reply", "applied": [], "pending": [], "discarded": []}
+
+    if not res["pending"]:
+        _log(
+            db,
+            p,
+            field_key="",
+            old_value="",
+            new_value=text,
+            quote=text,
+            message_id=msg_id,
+            kind="customer_change_request",
+            status="pending",
+            reason="Customer Change Request",
+            actor_name=actor,
+        )
+        res["pending"].append({"key": "", "label": "Customer Change Request", "kind": "customer_change_request"})
+
+    p.customer_confirmed_at = None
+    p.status = "changes_requested"
+    _log(
+        db,
+        p,
+        field_key="",
+        old_value="",
+        new_value=text,
+        quote=text,
+        message_id=msg_id,
+        kind="customer_change_request",
+        status="applied",
+        reason="Customer Change Request",
+        actor_name=actor,
+    )
+    db.commit()
+    db.refresh(p)
     res["summary"] = summarize(p)
     return res
 

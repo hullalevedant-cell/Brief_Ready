@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -32,6 +32,38 @@ def project_or_404(db: Session, pid: int) -> Project:
     return p
 
 
+def public_project_or_404(db: Session, share_token: str) -> Project:
+    tok = (share_token or "").strip()
+    p = db.query(Project).filter_by(share_token=tok).first() if tok else None
+    if not p:
+        raise HTTPException(404, "Confirmation link not found")
+    return p
+
+
+def public_view(p: Project) -> dict:
+    return {
+        "name": p.name,
+        "customer": p.customer,
+        "type": p.ptype,
+        "type_label": TYPES[p.ptype]["label"],
+        "status": p.status,
+        "customer_confirmed_at": iso(p.customer_confirmed_at),
+        "summary": pipeline.summarize(p),
+        "fields": [
+            {
+                "key": f.key,
+                "label": f.label,
+                "hint": f.hint,
+                "required": f.required,
+                "value": f.value,
+                "status": f.status,
+                "quote": f.quote,
+            }
+            for f in p.fields
+        ],
+    }
+
+
 def iso(d):
     return d.isoformat() if d else None
 
@@ -44,6 +76,9 @@ def full(db: Session, p: Project) -> dict:
         "customer_email": p.customer_email,
         "owner_id": p.owner_id,
         "owner_name": owner_name,
+        "share_token": p.share_token,
+        "status": p.status,
+        "customer_confirmed_at": iso(p.customer_confirmed_at),
         "summary": pipeline.summarize(p),
         "fields": [{"key": f.key, "label": f.label, "hint": f.hint, "required": f.required, "value": f.value,
                     "quote": f.quote, "note": f.note, "status": f.status} for f in p.fields],
@@ -58,7 +93,14 @@ def full(db: Session, p: Project) -> dict:
 
 
 def c_dict(c: Change, p: Project):
-    label = next((f.label for f in p.fields if f.key == c.field_key), "General reply" if not c.field_key else c.field_key)
+    if c.field_key:
+        label = next((f.label for f in p.fields if f.key == c.field_key), c.field_key)
+    elif c.kind == "customer_confirm":
+        label = "Brief confirmation"
+    elif c.kind == "customer_change_request":
+        label = "Customer Change Request"
+    else:
+        label = "General reply"
     return {"id": c.id, "key": c.field_key, "label": label, "old": c.old_value, "new": c.new_value, "quote": c.quote,
             "kind": c.kind, "status": c.status, "reason": c.reason, "actor_name": c.actor_name or None,
             "actor_id": c.actor_id, "at": iso(c.created_at)}
@@ -190,6 +232,8 @@ def list_projects(mine: bool = False, db: Session = Depends(get_db), user: AuthP
             "customer": p.customer,
             "owner_id": p.owner_id,
             "owner_name": p.owner.name if p.owner else "Unassigned",
+            "status": p.status,
+            "customer_confirmed_at": iso(p.customer_confirmed_at),
             "summary": pipeline.summarize(p),
             "pending": pend,
         })
@@ -382,6 +426,65 @@ def sent(eid: int, db: Session = Depends(get_db)):
 @app.get("/api/projects/{pid}/brief", dependencies=[Depends(auth)], response_class=PlainTextResponse)
 def brief(pid: int, db: Session = Depends(get_db)):
     return pipeline.brief_markdown(db, project_or_404(db, pid))
+
+
+# ---------------- public customer confirmation routes (no auth required) ----------------
+_CONFIRM_404_HTML = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link Not Found - BriefReady</title>
+<style>
+:root{--bg:#f4f3ef;--card:#fff;--ink:#1c1f24;--mut:#6a707a;--line:#e4e1d9;--acc:#2f5d50;--miss:#b3261e;--missbg:#fde7e5}
+@media(prefers-color-scheme:dark){:root{--bg:#121417;--card:#1b1e23;--ink:#ecebe6;--mut:#9a9fa8;--line:#2d3138;--acc:#7fc4ae;--miss:#ff8f86;--missbg:#3a1d1b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:40px 16px}
+.card{max-width:520px;margin:40px auto;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px;text-align:center}
+h1{font:700 26px Georgia,serif;margin:0 0 12px}h1 span{color:var(--acc)}
+.tag{display:inline-block;padding:4px 10px;border-radius:99px;background:var(--missbg);color:var(--miss);font-size:12px;font-weight:700;margin-bottom:10px}
+p{color:var(--mut);margin:8px 0 0}
+</style></head><body>
+<div class="card">
+  <h1>Brief<span>Ready</span></h1>
+  <div class="tag">404 - Link Not Found</div>
+  <h2 style="margin:6px 0 4px;font-size:18px">This confirmation link is invalid or unavailable</h2>
+  <p>Please check the URL or ask your project team for a fresh confirmation link.</p>
+</div>
+</body></html>"""
+
+
+@app.get("/confirm/{share_token}")
+def confirm_page(share_token: str, db: Session = Depends(get_db)):
+    tok = (share_token or "").strip()
+    p = db.query(Project).filter_by(share_token=tok).first() if tok else None
+    if not p:
+        return HTMLResponse(content=_CONFIRM_404_HTML, status_code=404)
+    return FileResponse(STATIC / "confirm.html")
+
+
+@app.get("/api/public/confirm/{share_token}")
+def get_public_confirm(share_token: str, db: Session = Depends(get_db)):
+    return public_view(public_project_or_404(db, share_token))
+
+
+@app.post("/api/public/confirm/{share_token}/approve")
+def approve_public_confirm(share_token: str, db: Session = Depends(get_db)):
+    p = pipeline.confirm_brief(db, public_project_or_404(db, share_token))
+    return {"ok": True, "status": p.status, "customer_confirmed_at": iso(p.customer_confirmed_at), "project": public_view(p)}
+
+
+class RequestChangeBody(BaseModel):
+    message: str
+
+
+@app.post("/api/public/confirm/{share_token}/request-change")
+def request_public_change(share_token: str, body: RequestChangeBody, db: Session = Depends(get_db)):
+    p = public_project_or_404(db, share_token)
+    if not body.message or not body.message.strip():
+        raise HTTPException(400, "Message cannot be empty.")
+    try:
+        res = pipeline.request_customer_change(db, p, body.message)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "pending_count": len(res["pending"]), "project": public_view(p)}
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

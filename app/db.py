@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import secrets
 from sqlalchemy import ForeignKey, Text, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 from . import config
@@ -10,6 +11,10 @@ SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 def now():
     return datetime.now(timezone.utc)
+
+
+def new_share_token():
+    return secrets.token_urlsafe(18)
 
 
 class Base(DeclarativeBase):
@@ -34,6 +39,9 @@ class Project(Base):
     customer: Mapped[str] = mapped_column(Text, default="")
     customer_email: Mapped[str] = mapped_column(Text, default="")
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), default=None)
+    share_token: Mapped[str] = mapped_column(Text, unique=True, index=True, default=new_share_token)
+    status: Mapped[str] = mapped_column(Text, default="draft")
+    customer_confirmed_at: Mapped[datetime | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(default=now)
     owner: Mapped[User | None] = relationship()
     fields: Mapped[list["Field"]] = relationship(back_populates="project", cascade="all, delete-orphan", order_by="Field.id")
@@ -103,6 +111,9 @@ def init_db():
     migrations = (
         ("projects", "customer_email", "TEXT DEFAULT ''"),
         ("projects", "owner_id", "INTEGER"),
+        ("projects", "share_token", "TEXT DEFAULT ''"),
+        ("projects", "status", "TEXT DEFAULT 'draft'"),
+        ("projects", "customer_confirmed_at", "DATETIME"),
         ("messages", "ext_id", "TEXT DEFAULT ''"),
         ("changes", "actor_name", "TEXT DEFAULT ''"),
         ("changes", "actor_id", "INTEGER"),
@@ -111,3 +122,8 @@ def init_db():
         if col not in [c["name"] for c in insp.get_columns(table)]:
             with engine.begin() as cx:
                 cx.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+    with engine.begin() as cx:
+        rows = cx.execute(text("SELECT id FROM projects WHERE share_token IS NULL OR share_token = ''")).fetchall()
+        for (pid,) in rows:
+            cx.execute(text("UPDATE projects SET share_token = :tok WHERE id = :pid"), {"tok": new_share_token(), "pid": pid})
+        cx.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_projects_share_token ON projects (share_token)"))

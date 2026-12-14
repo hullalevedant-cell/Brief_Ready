@@ -77,7 +77,7 @@ const txt=await r.text();let d;try{d=JSON.parse(txt)}catch{d=txt}
 if(!r.ok){const err=new Error((d&&d.detail)||txt||r.statusText);err.status=r.status;throw err}return d}
 function toast(msg,bad){const t=el('div',{class:'banner'+(bad?' err':''),style:'position:fixed;right:14px;bottom:14px;max-width:380px;z-index:9;box-shadow:0 6px 20px #0005;margin:0'},msg);document.body.append(t);setTimeout(()=>t.remove(),bad?8000:2800)}
 async function act(btn,fn){if(btn)btn.disabled=true;try{await fn()}catch(e){if(e.message!=='login')toast(e.message,true)}finally{if(btn)btn.disabled=false}}
-function copy(txt,btn){const ok=()=>{const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=o,1400)};
+function copy(txt,btn,toastMsg){const ok=()=>{if(btn){const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=o,1400)}if(toastMsg)toast(toastMsg)};
 const fb=()=>{const a=el('textarea');a.value=txt;document.body.append(a);a.select();try{document.execCommand('copy')}catch{}a.remove();ok()};
 try{navigator.clipboard.writeText(txt).then(ok,fb)}catch{fb()}}
 const badge=s=>el('span',{class:'badge b-'+s},s==='awaiting'?'awaiting customer':s);
@@ -176,7 +176,7 @@ async function dashboard(){
     el('div',{class:'row sp',style:'margin-bottom:10px'},
       el('div',{class:'chips',style:'margin:0'},scopeBtn('all',`All Projects (${allList.length})`),scopeBtn('mine',`My Projects (${myCount})`))),
     list.length?el('div',{class:'grid'},list.map(p=>{const s=p.summary,c=s.counts,isMine=USER&&USER.id!=null&&p.owner_id===USER.id;return el('div',{class:'card proj',onclick:()=>location.hash='#/p/'+p.id},
-      el('div',{class:'row sp'},el('b',{},p.name),s.ready?el('span',{class:'badge b-confirmed'},'ready'):null),
+      el('div',{class:'row sp'},el('b',{},p.name),p.customer_confirmed_at?el('span',{class:'badge b-confirmed'},'customer confirmed'):(p.status==='changes_requested'?el('span',{class:'badge b-unclear'},'changes requested'):(s.ready?el('span',{class:'badge b-confirmed'},'ready'):null))),
       el('div',{class:'mut'},p.type_label+(p.customer?' for '+p.customer:'')),
       el('div',{class:'owner-tag'},'Owner: ',el('b',{style:'color:var(--ink);font-weight:500'},p.owner_name||'Unassigned'),isMine?el('span',{class:'badge b-confirmed'},'you'):null),
       el('div',{style:'margin:10px 0 6px'},el('div',{class:'bar'},el('i',{style:`width:${s.progress}%`}))),
@@ -192,9 +192,11 @@ async function project(id){
     const names=['Paste request','Review fields','Confirmation email','Customer reply','Ready to build'];
     return el('div',{class:'steps'},names.map((n,i)=>el('div',{class:'step'+(i+1===cur?' on':'')+(i+1<cur?' done':'')},el('b',{},i+1<cur?'\u2713':String(i+1)),n)))}
 
-  function topCard(){const P=S.P,s=P.summary,c=s.counts;
-    return el('div',{class:'card'},el('div',{class:'row sp'},el('div',{},el('h2',{style:'margin:0;font-size:20px'},P.name),el('div',{class:'mut'},`${P.type_label}${P.customer?' for '+P.customer:''}  \u2022  Owner: ${P.owner_name||'Unassigned'}`)),
+  function topCard(){const P=S.P,s=P.summary,c=s.counts,shareUrl=P.share_token?`${location.origin}/confirm/${P.share_token}`:'';
+    return el('div',{class:'card'},el('div',{class:'row sp'},el('div',{},el('div',{class:'row'},el('h2',{style:'margin:0;font-size:20px'},P.name),P.customer_confirmed_at?el('span',{class:'badge b-confirmed'},'Customer Confirmed'):(P.status==='changes_requested'?el('span',{class:'badge b-unclear'},'Changes Requested'):null)),el('div',{class:'mut'},`${P.type_label}${P.customer?' for '+P.customer:''}  \u2022  Owner: ${P.owner_name||'Unassigned'}`+(P.customer_confirmed_at?`  \u2022  Confirmed ${new Date(P.customer_confirmed_at).toLocaleString()}`:''))),
       el('div',{class:'row'},el('button',{onclick:()=>location.hash='#/'},'All projects'),el('button',{onclick:e=>act(e.target,async()=>copy(await api(`/projects/${id}/brief`),e.target))},'Copy brief'),
+        shareUrl?el('button',{id:'share-client-link-btn',onclick:e=>copy(shareUrl,e.target,'Copied!')},'Share Client Link'):null,
+        shareUrl?el('button',{id:'preview-client-link-btn',title:'Preview client confirmation page in a new tab',onclick:()=>window.open(shareUrl,'_blank','noopener')},'Preview'):null,
         el('button',{class:'ghost',onclick:e=>act(e.target,async()=>{if(confirm('Delete this project?')){await api('/projects/'+id,{method:'DELETE'});location.hash='#/'}})},'Delete'))),
       el('div',{style:'margin:14px 0 4px'},el('div',{class:'bar'},el('i',{style:`width:${s.progress}%`}))),
       el('div',{class:'mut'},`${s.required_closed} of ${s.required} required fields confirmed`+(s.ready?'  |  Ready to build':'')),
@@ -226,8 +228,9 @@ async function project(id){
       r.discarded.length?el('div',{class:'mut',style:'margin-top:8px'},'Dropped (the quote was not in the message): '+r.discarded.map(d=>d.label||d.key).join(', ')):null)}
 
   function approvalsCard(){const P=S.P;if(!P.pending.length)return null;
+    const kindLabel=k=>k==='customer_change_request'?'Customer Change Request':k;
     return el('div',{class:'card',style:'border-color:var(--warn)'},el('h2',{},`Needs your approval (${P.pending.length})`),el('div',{class:'mut'},'The AI never changes these on its own.'),
-      P.pending.map(c=>{const val=el('input',{value:c.new,placeholder:'Value to confirm'});return el('div',{class:'item'},el('div',{class:'row'},el('b',{},c.label),el('span',{class:'badge b-unclear'},c.kind)),el('div',{class:'mut'},c.reason),
+      P.pending.map(c=>{const val=el('input',{value:c.new,placeholder:'Value to confirm'});return el('div',{class:'item'},el('div',{class:'row'},el('b',{},c.label),el('span',{class:'badge b-unclear'},kindLabel(c.kind))),el('div',{class:'mut'},c.reason),
         c.key?el('div',{class:'mut'},'Current: '+(c.old||'(empty)')):null,c.quote?el('span',{class:'q'},'\u201c'+c.quote+'\u201d'):null,c.key?el('div',{style:'margin:8px 0'},val):null,
         el('div',{class:'row',style:'margin-top:6px'},el('button',{class:'p s',onclick:e=>act(e.target,()=>run(`/projects/${id}/changes/${c.id}/approve`,'POST',{value:c.key?val.value:null}))},c.key?'Approve':'Got it'),
           c.key?el('button',{class:'s',onclick:e=>act(e.target,()=>run(`/projects/${id}/changes/${c.id}/reject`,'POST',{}))},'Reject'):null))}))}
@@ -251,6 +254,8 @@ async function project(id){
   function actorNote(c){
     if(!c.actor_name)return '';
     if(c.status==='rejected')return `Rejected by ${c.actor_name}`;
+    if(c.kind==='customer_confirm')return `Confirmed by ${c.actor_name}`;
+    if(c.kind==='customer_change_request')return `Requested by ${c.actor_name}`;
     if(c.kind==='edit')return `Edited by ${c.actor_name}`;
     if(c.kind==='auto')return `Extracted (${c.actor_name})`;
     return `Approved by ${c.actor_name}`;

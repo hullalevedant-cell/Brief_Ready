@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brief Confirmation - BriefReady</title>
+<style>
+:root{--bg:#f4f3ef;--card:#fff;--ink:#1c1f24;--mut:#6a707a;--line:#e4e1d9;--acc:#2f5d50;--accfg:#fff;--soft:#f0efe9;--shadow:0 1px 2px #0000000d,0 4px 14px #00000008;
+--ok:#1f7a4d;--okbg:#e4f3ea;--warn:#946200;--warnbg:#fff3d1;--miss:#b3261e;--missbg:#fde7e5;--aw:#2b4a8b;--awbg:#e6edfb;--done:#555;--donebg:#ebebeb}
+@media(prefers-color-scheme:dark){:root{--bg:#121417;--card:#1b1e23;--ink:#ecebe6;--mut:#9a9fa8;--line:#2d3138;--acc:#7fc4ae;--accfg:#0e1f19;--soft:#23272d;--shadow:0 1px 2px #0006;
+--ok:#6fd49d;--okbg:#17301f;--warn:#e8b64a;--warnbg:#332a10;--miss:#ff8f86;--missbg:#3a1d1b;--aw:#9db8f2;--awbg:#1b2640;--done:#bbb;--donebg:#2b2e33}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:760px;margin:0 auto;padding:20px 16px 72px}
+h1{font:700 25px Georgia,serif;margin:0}h1 span{color:var(--acc)}
+h2{font-size:17px;margin:0 0 8px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.chip{font-size:12px;color:var(--mut);background:var(--card);border:1px solid var(--line);border-radius:99px;padding:4px 11px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:14px;box-shadow:var(--shadow)}
+.open-card{border-color:var(--warn)}
+button,textarea{font:inherit;color:var(--ink)}
+button{cursor:pointer;border-radius:10px;border:1px solid var(--line);background:var(--card);padding:10px 16px;font-weight:500}
+button:hover{border-color:var(--acc)}
+button.p{background:var(--acc);color:var(--accfg);border-color:var(--acc);font-weight:600}
+button.ghost{background:none;border-color:transparent;color:var(--mut)}button.ghost:hover{color:var(--ink);border-color:var(--line)}
+button:disabled{opacity:.6;cursor:not-allowed}
+textarea{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%;min-height:110px;resize:vertical}
+textarea:focus{outline:2px solid var(--acc);outline-offset:1px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.sp{justify-content:space-between}
+.mut{color:var(--mut);font-size:13.5px}
+.badge{font:700 10.5px system-ui;padding:3px 9px;border-radius:99px;text-transform:uppercase;letter-spacing:.03em;white-space:nowrap}
+.b-confirmed{background:var(--okbg);color:var(--ok)}.b-unclear{background:var(--warnbg);color:var(--warn)}.b-missing{background:var(--missbg);color:var(--miss)}
+.b-awaiting{background:var(--awbg);color:var(--aw)}.b-done{background:var(--donebg);color:var(--done)}
+.bar{height:9px;background:var(--soft);border-radius:9px;overflow:hidden;margin:12px 0 6px}.bar i{display:block;height:100%;background:var(--acc);border-radius:9px;transition:width .4s}
+.frow{padding:12px 14px;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;margin-top:10px;background:var(--card)}
+.frow.s-confirmed{border-left-color:var(--ok)}.frow.s-unclear{border-left-color:var(--warn)}.frow.s-missing{border-left-color:var(--miss)}.frow.s-awaiting{border-left-color:var(--aw)}.frow.s-done{border-left-color:var(--done)}
+.fhead{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.val{margin:5px 0 0;font-size:15px}
+.q{display:block;color:var(--mut);font-style:italic;font-size:13.5px;margin:6px 0 0;border-left:3px solid var(--line);padding-left:10px}
+.banner{padding:12px 14px;border-radius:10px;margin-bottom:14px;font-size:14px}
+.banner.ok{background:var(--okbg);color:var(--ok)}
+.banner.warn{background:var(--warnbg);color:var(--warn)}
+.banner.err{background:var(--missbg);color:var(--miss)}
+.actions{display:flex;gap:10px;flex-wrap:wrap}
+.actions button{flex:1;min-width:170px}
+.empty{text-align:center;color:var(--mut);padding:16px 8px}
+@media(max-width:600px){
+  .wrap{padding:14px 12px 56px}
+  .card{padding:14px}
+  .actions{flex-direction:column}
+  .actions button{width:100%}
+}
+</style></head><body><div class="wrap" id="app"></div>
+<script>
+const $app=document.getElementById('app');
+const mount=(...k)=>$app.replaceChildren(...k.flat(Infinity).filter(Boolean));
+function el(t,p,...k){const e=document.createElement(t);for(const [a,v] of Object.entries(p||{})){if(a==='class')e.className=v;else if(a.startsWith('on'))e[a]=v;else if(v!==false&&v!=null)e.setAttribute(a,v)}
+for(const c of k.flat(Infinity)){if(c==null||c===false)continue;e.append(c.nodeType?c:document.createTextNode(String(c)))}return e}
+
+const tokenMatch=location.pathname.match(/\/confirm\/([^\/?#]+)/);
+const SHARE_TOKEN=tokenMatch?decodeURIComponent(tokenMatch[1]):'';
+const OPEN=['missing','unclear','awaiting'];
+const CLOSED=['confirmed','done'];
+
+const STATE={project:null,showChangeBox:false,feedbackText:'',notice:'',noticeKind:'ok',error:''};
+
+function badge(s){
+  const labels={confirmed:'Confirmed',done:'Done',unclear:'Needs clarification',missing:'Still needed',awaiting:'Awaiting reply'};
+  return el('span',{class:'badge b-'+s},labels[s]||s);
+}
+
+function toast(msg,bad){
+  const t=el('div',{class:'banner '+(bad?'err':'ok'),style:'position:fixed;right:14px;bottom:14px;max-width:360px;z-index:9;box-shadow:0 6px 20px #0004;margin:0'},msg);
+  document.body.append(t);setTimeout(()=>t.remove(),bad?6000:3200);
+}
+
+async function pubApi(path,opt={}){
+  const r=await fetch('/api/public/confirm/'+encodeURIComponent(SHARE_TOKEN)+path,{
+    method:opt.method||'GET',
+    headers:{'Content-Type':'application/json'},
+    body:opt.body!==undefined?JSON.stringify(opt.body):undefined
+  });
+  const txt=await r.text();let d;try{d=JSON.parse(txt)}catch{d=txt}
+  if(!r.ok){const err=new Error((d&&d.detail)||txt||r.statusText);err.status=r.status;throw err}
+  return d;
+}
+
+function renderNotFound(){
+  mount(
+    el('div',{class:'card',style:'text-align:center;margin-top:36px;padding:28px 20px'},
+      el('h1',{style:'margin-bottom:12px'},'Brief',el('span',{},'Ready')),
+      el('div',{class:'badge b-missing',style:'display:inline-block;margin-bottom:10px'},'404 - Link Not Found'),
+      el('h2',{style:'margin:6px 0'},'This confirmation link is invalid or unavailable'),
+      el('p',{class:'mut'},'Please check the link or ask your project team to send a fresh confirmation link.'))
+  );
+}
+
+function fieldRow(f,isOpen){
+  return el('div',{class:'frow s-'+f.status},
+    el('div',{class:'fhead'},
+      el('b',{},f.label),
+      f.required?null:el('span',{class:'mut',style:'font-size:12px'},'optional'),
+      badge(f.status)),
+    f.value?el('div',{class:'val'},f.value):el('div',{class:'mut',style:'margin-top:4px'},isOpen?(f.hint||'Details still needed.'):'Confirmed'),
+    f.quote?el('span',{class:'q'},'Your words: \u201c'+f.quote+'\u201d'):null,
+    (isOpen&&f.value&&f.hint)?el('div',{class:'mut',style:'margin-top:6px;font-size:12.5px'},'Question: '+f.hint):null
+  );
+}
+
+function draw(){
+  if(STATE.error==='404'){renderNotFound();return}
+  const P=STATE.project;
+  if(!P){mount(el('div',{class:'card empty'},'Loading project brief...'));return}
+
+  const agreed=P.fields.filter(f=>CLOSED.includes(f.status));
+  const openItems=P.fields.filter(f=>OPEN.includes(f.status));
+  const s=P.summary;
+  const isConfirmed=Boolean(P.customer_confirmed_at);
+
+  const headerBar=el('div',{class:'top'},
+    el('h1',{},'Brief',el('span',{},'Ready')),
+    el('span',{class:'chip'},'Client Brief Review'));
+
+  const summaryCard=el('div',{class:'card'},
+    el('div',{class:'row sp'},
+      el('div',{},
+        el('h2',{style:'font-size:21px;margin:0'},P.name),
+        el('div',{class:'mut',style:'margin-top:2px'},`${P.type_label}${P.customer?' for '+P.customer:''}`)),
+      isConfirmed?el('span',{class:'badge b-confirmed'},'Confirmed'):(P.status==='changes_requested'?el('span',{class:'badge b-unclear'},'Changes Requested'):null)),
+    el('div',{class:'bar'},el('i',{style:`width:${s.progress}%`})),
+    el('div',{class:'mut'},`${s.required_closed} of ${s.required} required items confirmed`+(openItems.length?` \u2022 ${openItems.length} open item${openItems.length===1?'':'s'} remaining`:' \u2022 All items confirmed')));
+
+  const statusBanner=STATE.notice
+    ?el('div',{class:'banner '+STATE.noticeKind},STATE.notice)
+    :(isConfirmed
+      ?el('div',{class:'banner ok'},`You confirmed this brief on ${new Date(P.customer_confirmed_at).toLocaleString()}. Thank you!`)
+      :(P.status==='changes_requested'?el('div',{class:'banner warn'},'Your requested changes have been sent to the team for review.'):null));
+
+  const agreedCard=el('div',{class:'card'},
+    el('h2',{},'What we agreed on (in your words)'),
+    el('div',{class:'mut'},'Review the confirmed details below along with your exact quotes.'),
+    agreed.length?agreed.map(f=>fieldRow(f,false)):el('div',{class:'empty'},'No items have been confirmed yet.'));
+
+  const openCard=el('div',{class:'card'+(openItems.length?' open-card':'')},
+    el('div',{class:'row sp'},
+      el('h2',{style:'margin:0'},openItems.length?`Remaining open items (${openItems.length})`:'Remaining open items'),
+      openItems.length?el('span',{class:'badge b-unclear'},'Needs attention'):el('span',{class:'badge b-confirmed'},'All clear')),
+    el('div',{class:'mut',style:'margin-top:4px'},openItems.length?'These items still need clarification or confirmation before work begins.':'Everything on the checklist is confirmed!'),
+    openItems.length?openItems.map(f=>fieldRow(f,true)):null);
+
+  const confirmBtn=el('button',{
+    class:'p',
+    id:'confirm-brief-btn',
+    disabled:isConfirmed,
+    onclick:async e=>{
+      const btn=e.target;btn.disabled=true;
+      try{
+        const r=await pubApi('/approve',{method:'POST'});
+        STATE.project=r.project;
+        STATE.showChangeBox=false;
+        STATE.notice='Brief confirmed! Thank you — we have notified the team.';
+        STATE.noticeKind='ok';
+        toast('Brief confirmed!');
+        draw();
+      }catch(err){toast(err.message,true);btn.disabled=false}
+    }
+  },isConfirmed?'Brief Confirmed':'Confirm Brief');
+
+  const reqBtn=el('button',{
+    id:'request-changes-btn',
+    onclick:()=>{
+      STATE.showChangeBox=!STATE.showChangeBox;
+      draw();
+      if(STATE.showChangeBox){const ta=document.getElementById('change-message');if(ta)ta.focus()}
+    }
+  },STATE.showChangeBox?'Hide Change Form':'Request Changes');
+
+  let changeForm=null;
+  if(STATE.showChangeBox){
+    const ta=el('textarea',{id:'change-message',placeholder:'Describe what you would like to change, clarify, or update...'});
+    ta.value=STATE.feedbackText;
+    ta.oninput=()=>{STATE.feedbackText=ta.value};
+    const submitBtn=el('button',{
+      class:'p',
+      id:'submit-changes-btn',
+      onclick:async e=>{
+        const msg=ta.value.trim();
+        if(!msg){toast('Please enter your requested changes first.',true);ta.focus();return}
+        const btn=e.target;btn.disabled=true;
+        try{
+          const r=await pubApi('/request-change',{method:'POST',body:{message:msg}});
+          STATE.project=r.project;
+          STATE.feedbackText='';
+          STATE.showChangeBox=false;
+          STATE.notice='Thank you! Your requested changes have been sent to the team for review.';
+          STATE.noticeKind='warn';
+          toast('Change request submitted');
+          draw();
+        }catch(err){toast(err.message,true);btn.disabled=false}
+      }
+    },'Submit Request');
+    const cancelBtn=el('button',{class:'ghost',onclick:()=>{STATE.showChangeBox=false;draw()}},'Cancel');
+    changeForm=el('div',{style:'margin-top:14px;padding-top:14px;border-top:1px solid var(--line)'},
+      el('label',{for:'change-message',style:'display:block;font-weight:600;margin-bottom:6px'},'What would you like to change?'),
+      ta,
+      el('div',{class:'row',style:'margin-top:10px'},submitBtn,cancelBtn));
+  }
+
+  const actionCard=el('div',{class:'card'},
+    el('h2',{},'Next step'),
+    el('div',{class:'mut',style:'margin-bottom:12px'},'If everything looks right, confirm the brief below. Otherwise, send us any edits or open details.'),
+    el('div',{class:'actions'},confirmBtn,reqBtn),
+    changeForm);
+
+  mount(headerBar,summaryCard,statusBanner,agreedCard,openCard,actionCard);
+}
+
+async function load(){
+  if(!SHARE_TOKEN){STATE.error='404';draw();return}
+  try{
+    STATE.project=await pubApi('');
+    document.title=`${STATE.project.name} - Brief Confirmation`;
+  }catch(err){
+    if(err.status===404){STATE.error='404'}
+    else{STATE.notice=err.message||'Unable to load confirmation brief.';STATE.noticeKind='err'}
+  }
+  draw();
+}
+
+draw();
+load();
+</script></body></html>
