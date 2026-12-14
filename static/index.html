@@ -236,18 +236,27 @@ async function project(id){
           c.key?el('button',{class:'s',onclick:e=>act(e.target,()=>run(`/projects/${id}/changes/${c.id}/reject`,'POST',{}))},'Reject'):null))}))}
 
   function emailCard(){const P=S.P,e0=P.emails[0];let sub,body;
-    const em=el('input',{placeholder:'customer@example.com',value:P.customer_email||''});
+    const em=el('input',{id:'customer-email-input',type:'email',placeholder:'Enter recipient email (e.g. judge@gmail.com)',value:P.customer_email||''});
+    em.oninput=()=>{P.customer_email=em.value};
     const save=()=>api('/emails/'+e0.id,{method:'PUT',body:{subject:sub.value,body:body.value}});
-    const card=el('div',{class:'card'},el('h2',{},'Confirmation email'),
+    const checkBtn=CFG.imap_ready
+      ?el('button',{id:'check-gmail-reply-btn',onclick:e=>{const b=e.target;const orig=b.textContent;b.textContent='Checking Gmail...';return act(b,async()=>{const r=await api(`/projects/${id}/replies/check`,{method:'POST'});S.last=r.result||null;set(r.project);toast(r.check.new_replies?`${r.check.new_replies} Gmail reply(s) processed`:(r.check.already_read?'No new unseen replies (already read)':`No unseen replies matching [BR-${P.id}] yet`))}).finally(()=>{b.textContent=orig})}},'Check Gmail for Reply')
+      :el('button',{id:'check-gmail-reply-btn',disabled:true,style:'cursor:not-allowed',title:'Configure SMTP_USER/SMTP_PASSWORD or IMAP_USER/IMAP_PASSWORD in .env to poll Gmail'},'Check Gmail for Reply');
+    const simBtn=el('button',{id:'simulate-reply-btn',onclick:e=>{const b=e.target;const orig=b.textContent;b.textContent='Simulating...';return act(b,async()=>{const r=await api(`/projects/${id}/replies/simulate`,{method:'POST'});S.last=r.result||null;set(r.project);toast(`Simulated reply: ${r.result.applied.length} updated, ${r.result.pending.length} to approve`)}).finally(()=>{b.textContent=orig})}},'Simulate Reply (No Email Needed)');
+    const card=el('div',{class:'card'},
+      el('div',{class:'row sp',style:'margin-bottom:10px'},
+        el('h2',{style:'margin:0'},'Confirmation email'),
+        CFG.smtp_ready&&CFG.smtp_user?el('span',{class:'badge b-confirmed',id:'connected-inbox-badge',style:'text-transform:none;font-size:11.5px'},`Connected Inbox: ${CFG.smtp_user}`):null),
+      el('label',{class:'field-lbl',for:'customer-email-input',style:'margin-top:0'},'Customer Email'),
       el('div',{class:'row',style:'margin-bottom:10px'},el('div',{class:'grow'},em),
-        el('button',{onclick:e=>act(e.target,async()=>{set(await api('/projects/'+id,{method:'PATCH',body:{customer_email:em.value}}));toast('Email address saved')})},'Save address'),
-        CFG.imap_ready?el('button',{onclick:e=>act(e.target,async()=>{const r=await api(`/projects/${id}/replies/check`,{method:'POST'});S.last=null;set(r.project);toast(r.check.new_replies?`${r.check.new_replies} new reply read`:'No new replies')})},'Check for reply'):null),
+        el('button',{onclick:e=>act(e.target,async()=>{set(await api('/projects/'+id,{method:'PATCH',body:{customer_email:em.value}}));toast('Email address saved')})},'Save address')),
+      el('div',{class:'row',style:'margin-bottom:10px'},checkBtn,simBtn),
       el('div',{class:'row'},el('button',{class:'p',onclick:e=>act(e.target,()=>run(`/projects/${id}/email/draft`,'POST'))},e0?'Draft a new email':'Draft confirmation email'),el('span',{class:'mut'},'Asks about everything still missing or unclear.')),
-      e0?el('div',{style:'margin-top:12px'},el('div',{class:'mut',style:'margin-bottom:6px'},`Round ${e0.round}`+(e0.sent?' (sent)':' (draft)')+(e0.llm_used?'':' | AI unavailable, plain template used')),
+      e0?el('div',{style:'margin-top:12px'},el('div',{class:'mut',style:'margin-bottom:6px'},`Round ${e0.round}`+(e0.sent?' (sent)':' (draft)')+` \u2022 Subject tag [BR-${P.id}] added on send`+(e0.llm_used?'':' | AI unavailable, plain template used')),
         sub=el('input',{value:e0.subject}),el('div',{style:'height:8px'}),body=el('textarea',{style:'min-height:300px'}),
         el('div',{class:'row',style:'margin-top:10px'},el('button',{onclick:e=>copy(`Subject: ${sub.value}\n\n${body.value}`,e.target)},'Copy email'),
           el('button',{onclick:e=>act(e.target,async()=>{await save();toast('Saved')})},'Save edits'),
-          e0.sent||!CFG.smtp_ready?null:el('button',{class:'p',onclick:e=>act(e.target,async()=>{await save();set(await api(`/emails/${e0.id}/send`,{method:'POST'}));toast('Email sent')})},'Send email'),
+          CFG.smtp_ready?el('button',{id:'send-confirmation-email-btn',class:e0.sent?'':'p',onclick:e=>act(e.target,async()=>{const to=em.value.trim();if(!to){em.focus();return toast('Enter a Customer Email address first',true)}await save();set(await api(`/emails/${e0.id}/send`,{method:'POST',body:{customer_email:to}}));toast(`Confirmation email sent to ${to} [BR-${P.id}]`)})},e0.sent?'Resend Confirmation Email':'Send Confirmation Email'):null,
           e0.sent?null:el('button',{onclick:e=>act(e.target,async()=>{await save();set(await api(`/emails/${e0.id}/sent`,{method:'POST'}))})},CFG.smtp_ready?'Mark as sent (sent it myself)':'Mark as sent'))):null);
     if(body)body.value=e0.body;return card}
 

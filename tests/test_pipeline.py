@@ -189,4 +189,153 @@ def test_send_needs_customer_email(monkeypatch):
 
 def test_email_features_off_by_default():
     cfg = client.get("/api/config").json()
-    assert cfg["smtp_ready"] is False and cfg["imap_ready"] is False
+    assert cfg["smtp_ready"] is False and cfg["imap_ready"] is False and cfg["smtp_user"] == ""
+
+
+def test_gmail_defaults_from_user_and_password(monkeypatch):
+    monkeypatch.setattr(config, "SMTP_HOST", "")
+    monkeypatch.setattr(config, "IMAP_HOST", "")
+    monkeypatch.setattr(config, "SMTP_FROM", "")
+    monkeypatch.setattr(config, "IMAP_USER", "")
+    monkeypatch.setattr(config, "IMAP_PASSWORD", "")
+    monkeypatch.setattr(config, "SMTP_USER", "demo.inbox@gmail.com")
+    monkeypatch.setattr(config, "SMTP_PASSWORD", "app-secret-1234")
+    cfg = client.get("/api/config").json()
+    assert cfg["smtp_ready"] is True
+    assert cfg["imap_ready"] is True
+    assert cfg["smtp_user"] == "demo.inbox@gmail.com"
+    assert "app-secret-1234" not in str(cfg)
+
+
+def test_strip_multiline_gmail_quote():
+    from app import mailer
+    raw = (
+        "Deadline is by 20 December.\n\n"
+        "On Mon, Dec 14, 2026 at 5:15 PM BriefReady <demo@gmail.com>\n"
+        "wrote:\n\n"
+        "> Hi there,\n"
+        "> Please tell us the deadline.\n"
+    )
+    assert mailer.strip_quoted(raw) == "Deadline is by 20 December."
+
+
+def test_send_accepts_recipient_override_and_adds_br_tag(monkeypatch):
+    import smtplib
+    from app import mailer
+    sent_msgs = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=30):
+            self.host, self.port = host, port
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+        def starttls(self):
+            pass
+        def login(self, u, p):
+            pass
+        def send_message(self, msg):
+            sent_msgs.append(msg)
+
+    monkeypatch.setattr(config, "SMTP_USER", "connected@gmail.com")
+    monkeypatch.setattr(config, "SMTP_PASSWORD", "app-pw")
+    monkeypatch.setattr(config, "SMTP_HOST", "")
+    monkeypatch.setattr(config, "SMTP_FROM", "")
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+
+    pid = new_project()
+    client.post(f"/api/projects/{pid}/messages", json={"text": REQ})
+    e = client.post(f"/api/projects/{pid}/email/draft").json()["emails"][0]
+    p = client.post(f"/api/emails/{e['id']}/send", json={"customer_email": "judge@personal.com"}).json()
+    assert p["customer_email"] == "judge@personal.com"
+    assert len(sent_msgs) == 1
+    assert sent_msgs[0]["To"] == "judge@personal.com"
+    assert sent_msgs[0]["From"] == "connected@gmail.com"
+    assert f"[BR-{pid}]" in sent_msgs[0]["Subject"]
+    assert sent_msgs[0]["X-BriefReady-Outbound"] == "1"
+
+
+def test_fetch_replies_searches_unseen_and_marks_seen(monkeypatch):
+    import imaplib
+    from app import mailer
+    calls = []
+
+    outbound_raw = (
+        b"From: connected@gmail.com\nTo: judge@personal.com\n"
+        b"Subject: Confirming your project [BR-7]\nMessage-ID: <out@gmail>\n"
+        b"X-BriefReady-Outbound: 1\nContent-Type: text/plain; charset=utf-8\n\nHi there\n"
+    )
+    reply_raw = (
+        b"From: judge@personal.com\nTo: connected@gmail.com\n"
+        b"Subject: Re: Confirming your project [BR-7]\nMessage-ID: <rep@gmail>\n"
+        b"In-Reply-To: <out@gmail>\nContent-Type: text/plain; charset=utf-8\n\n"
+        b"Deadline is by 20 December.\n\nOn Mon, Dec 14, 2026 BriefReady <connected@gmail.com>\nwrote:\n> Hi there\n"
+    )
+
+    class FakeIMAP:
+        def __init__(self, host, port):
+            pass
+        def login(self, u, p):
+            calls.append(("login", u))
+        def select(self, box):
+            calls.append(("select", box))
+        def search(self, charset, *criteria):
+            calls.append(("search", criteria))
+            return "OK", [b"1 2"]
+        def fetch(self, num, parts):
+            raw = outbound_raw if num == b"1" else reply_raw
+            return "OK", [(b"RFC822", raw)]
+        def store(self, num, mode, flags):
+            calls.append(("store", num, flags))
+        def logout(self):
+            pass
+
+    monkeypatch.setattr(config, "SMTP_USER", "connected@gmail.com")
+    monkeypatch.setattr(config, "SMTP_PASSWORD", "app-pw")
+    monkeypatch.setattr(config, "IMAP_USER", "")
+    monkeypatch.setattr(config, "IMAP_PASSWORD", "")
+    monkeypatch.setattr(config, "IMAP_HOST", "")
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeIMAP)
+
+    replies = mailer.fetch_replies(7)
+    assert len(replies) == 1
+    assert replies[0]["ext_id"] == "<rep@gmail>"
+    assert replies[0]["text"] == "Deadline is by 20 December."
+    assert ("search", ("UNSEEN", "SUBJECT", '"[BR-7]"')) in calls
+    assert ("store", b"2", "\\Seen") in calls
+    assert ("store", b"1", "\\Seen") not in calls
+
+
+def test_simulate_reply_uses_same_reply_pipeline(monkeypatch):
+    from app import db as db_mod
+    pid = new_project()
+    client.post(f"/api/projects/{pid}/messages", json={"text": REQ})
+
+    # Verify auto-generated simulated reply contains realistic answers + quoted history, and quoted history is stripped
+    with db_mod.SessionLocal() as db:
+        proj = db.get(db_mod.Project, pid)
+        sim_text = pipeline.build_simulated_reply(proj)
+        assert "15 March 2027" in sim_text and "On Mon," in sim_text
+
+    # Test with realistic extraction matching the simulated reply text
+    def sim_extract(ptype, fields, message, kind, questions):
+        assert "On Mon," not in message  # quoted email history was stripped before AI ran
+        return Extraction(items=[
+            FieldItem(key="deadline", value="15 March 2027", quote="by 15 March 2027", clarity="clear"),
+            FieldItem(key="pages", value="8 pages", quote="8 pages total", clarity="clear"),
+            FieldItem(key="design_refs", value="clean and dark like Cult.fit", quote="maybe something clean and dark like Cult.fit", clarity="vague", vague_reason="maybe, clean"),
+        ])
+
+    monkeypatch.setattr(extraction, "extract", sim_extract)
+    monkeypatch.setattr(crews, "review_reply", lambda reply, q, props: VerdictSet(verdicts=[Verdict(key="design_refs", verdict="ambiguous", reason="maybe")]))
+
+    r = client.post(f"/api/projects/{pid}/replies/simulate")
+    assert r.status_code == 200
+    data = r.json()
+    p = data["project"]
+    assert data["result"]["kind"] == "reply"
+    assert field(p, "deadline")["status"] == "confirmed"
+    assert field(p, "deadline")["value"] == "15 March 2027"
+    assert sorted(c["kind"] for c in p["pending"]) == ["ambiguous", "conflict"]
+    assert any(m["kind"] == "reply" and "On Mon," not in m["text"] for m in p["messages"])

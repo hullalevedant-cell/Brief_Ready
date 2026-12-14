@@ -1,7 +1,8 @@
 """The whole flow from the flowchart, in plain Python. Every step is a small function."""
 import json
+import uuid
 from sqlalchemy.orm import Session
-from . import crews, extraction, mailer, verify
+from . import config, crews, extraction, mailer, verify
 from .db import Change, EmailDraft, Field, Message, Project, now
 from .templates_data import LIB, TYPES
 
@@ -377,23 +378,103 @@ def mark_sent(db: Session, p: Project, e: EmailDraft):
 
 
 # ---------- optional: send by email and read replies ----------
+_SIMULATED_ANSWERS = {
+    "goal": "Our main goal is to launch online bookings and reach 500 active monthly bookings within 60 days.",
+    "audience": "Target users are local customers aged 20 to 45 and returning members.",
+    "pages": "We need 6 pages: Home, Services, Pricing, Gallery, About Us, and Contact.",
+    "screens": "Key screens needed are Login, Class Calendar, Booking Checkout, QR Check-in Pass, and Profile.",
+    "features": "Must-have features are user login, online booking, and automated reminders.",
+    "out_of_scope": "Desktop apps and multi-language translation are out of scope for v1.",
+    "content_owner": "Our marketing manager will provide all copy, photos, and brand logos by 10 February 2027.",
+    "platform": "Please build it using Next.js and Tailwind CSS.",
+    "platforms": "It must run on both iOS and Android.",
+    "integrations": "Connect to Razorpay for payments and SendGrid for email notifications.",
+    "backend": "We do not have a backend yet, so please set up a PostgreSQL database and REST API.",
+    "hosting": "We already own the domain on GoDaddy and will pay for cloud hosting.",
+    "products": "We have 40 products and our store manager will upload them.",
+    "payments": "Accept UPI, credit cards, and debit cards via Razorpay in INR.",
+    "shipping": "Standard delivery across India within 3-5 business days.",
+    "deadline": "We need the final launch by 15 March 2027.",
+    "budget": "Our budget is fixed at Rs 1,50,000 paid across 3 milestones.",
+    "revisions": "2 rounds of design revisions are included.",
+    "definition_of_done": "Done means all core flows pass staging QA and live payments work end-to-end.",
+    "support_after": "We need 30 days of post-launch bug-fix support.",
+}
+
+
 def send_draft(db: Session, p: Project, e: EmailDraft):
     if not p.customer_email:
         raise ValueError("Add the customer's email address first.")
+    if "@" not in p.customer_email or "." not in p.customer_email.split("@")[-1]:
+        raise ValueError("Enter a valid customer email address.")
     mailer.send_email(p.customer_email, e.subject, e.body, p.id)
     mark_sent(db, p, e)
+
+
+def ingest_reply(db: Session, p: Project, raw_text: str, ext_id: str = "", commit: bool = True) -> dict:
+    clean_text = mailer.strip_quoted(raw_text or "")
+    if not clean_text:
+        raise ValueError("The reply is empty after stripping quoted email history.")
+    return process_message(db, p, clean_text, "reply", ext_id=ext_id, commit=commit)
 
 
 def check_replies(db: Session, p: Project) -> dict:
     seen = {m.ext_id for m in db.query(Message).filter_by(project_id=p.id) if m.ext_id}
     results, skipped = [], 0
-    for r in mailer.fetch_replies(p.id, p.customer_email):
+    for r in mailer.fetch_replies(p.id):
         if r["ext_id"] and r["ext_id"] in seen:
             skipped += 1
             continue
-        results.append(process_message(db, p, r["text"], "reply", ext_id=r["ext_id"] or f"no-id-{len(results)}-{hash(r['text'])}"))
+        results.append(ingest_reply(db, p, r["text"], ext_id=r["ext_id"] or f"no-id-{len(results)}-{hash(r['text'])}"))
         seen.add(r["ext_id"])
     return {"new_replies": len(results), "already_read": skipped, "results": results}
+
+
+def build_simulated_reply(p: Project) -> str:
+    customer = p.customer or "Client"
+    lines = ["Hi team,", "", "Thanks for following up! Here are our answers:"]
+    open_fields = [f for f in p.fields if f.status in OPEN]
+    clear_keys = [f.key for f in open_fields if f.key != "design_refs"]
+    picked = 0
+    priority = ("deadline", "budget", "goal", "screens", "pages", "content_owner", "revisions", "definition_of_done")
+    ordered = sorted(clear_keys, key=lambda k: (0, priority.index(k)) if k in priority else (1, 0))
+    for k in ordered:
+        if picked >= 4:
+            break
+        if k == "decision_maker":
+            lines.append(f"- {customer} will give the final sign-off.")
+            picked += 1
+        elif k in _SIMULATED_ANSWERS:
+            lines.append(f"- {_SIMULATED_ANSWERS[k]}")
+            picked += 1
+
+    # Also include one realistic ambiguous answer and/or scope conflict for the approval queue
+    by_key = {f.key: f for f in p.fields}
+    if "design_refs" in by_key and by_key["design_refs"].status in OPEN:
+        lines.append("- For design references, maybe something clean and dark like Cult.fit or Nike Training Club.")
+    if "platforms" in by_key and by_key["platforms"].status in CLOSED:
+        lines.append("- Actually, please also include a web admin dashboard alongside iOS and Android.")
+    elif "pages" in by_key and by_key["pages"].status in CLOSED:
+        lines.append("- Actually, let's make it 8 pages total including a pricing FAQ page.")
+    elif picked == 0 and not ("design_refs" in by_key and by_key["design_refs"].status in OPEN):
+        lines.append("- Actually, let's target 30 March 2027 for launch and maybe add an automated WhatsApp reminder.")
+
+    sender = config.SMTP_USER or "team@briefready.app"
+    lines += [
+        "",
+        "Best,",
+        customer,
+        "",
+        f"On Mon, 14 Dec 2026 at 17:00, BriefReady <{sender}> wrote:",
+        f"> Hi {customer},",
+        f"> Quick follow-up on {p.name} [BR-{p.id}]: could you confirm the open items above?",
+    ]
+    return "\n".join(lines)
+
+
+def simulate_reply(db: Session, p: Project, custom_text: str | None = None) -> dict:
+    raw = custom_text if (custom_text and custom_text.strip()) else build_simulated_reply(p)
+    return ingest_reply(db, p, raw, ext_id=f"sim-{uuid.uuid4().hex[:12]}")
 
 
 # ---------- export ----------

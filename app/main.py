@@ -108,14 +108,17 @@ def c_dict(c: Change, p: Project):
 
 @app.get("/api/config")
 def get_config():
+    smtp_ok = mailer.smtp_ready()
+    imap_ok = mailer.imap_ready()
     return {
         "auth_required": not config.DISABLE_AUTH,
         "disable_auth": config.DISABLE_AUTH,
         "team_password_enabled": bool(config.TEAM_PASSWORD),
         "llm_ready": llm_ready(),
         "model": config.GROQ_MODEL,
-        "smtp_ready": mailer.smtp_ready(),
-        "imap_ready": mailer.imap_ready(),
+        "smtp_ready": smtp_ok,
+        "imap_ready": imap_ok,
+        "smtp_user": (config.SMTP_USER or config.SMTP_FROM) if smtp_ok else "",
     }
 
 
@@ -381,12 +384,19 @@ def edit_project(pid: int, body: ProjectEdit, db: Session = Depends(get_db)):
     return full(db, p)
 
 
+class SendEmailBody(BaseModel):
+    customer_email: str | None = None
+
+
 @app.post("/api/emails/{eid}/send", dependencies=[Depends(auth)])
-def send(eid: int, db: Session = Depends(get_db)):
+def send(eid: int, body: SendEmailBody | None = None, db: Session = Depends(get_db)):
     e = db.get(EmailDraft, eid)
     if not e:
         raise HTTPException(404, "Not found")
     p = db.get(Project, e.project_id)
+    if body and body.customer_email is not None:
+        p.customer_email = body.customer_email.strip()
+        db.commit()
     try:
         pipeline.send_draft(db, p, e)
     except (ValueError, RuntimeError) as ex:
@@ -410,7 +420,32 @@ def check_replies(pid: int, db: Session = Depends(get_db)):
     except Exception as ex:
         db.rollback()
         raise HTTPException(502, f"Could not read replies: {ex}")
-    return {"check": {k: v for k, v in r.items() if k != "results"}, "project": full(db, p)}
+    return {
+        "check": {k: v for k, v in r.items() if k != "results"},
+        "result": r["results"][-1] if r["results"] else None,
+        "project": full(db, p),
+    }
+
+
+class SimulateReplyBody(BaseModel):
+    text: str | None = None
+
+
+@app.post("/api/projects/{pid}/replies/simulate", dependencies=[Depends(auth)])
+def simulate_reply(pid: int, body: SimulateReplyBody | None = None, db: Session = Depends(get_db)):
+    p = project_or_404(db, pid)
+    try:
+        res = pipeline.simulate_reply(db, p, body.text if body else None)
+    except LLMUnavailable as ex:
+        db.rollback()
+        raise HTTPException(503, str(ex))
+    except ValueError as ex:
+        db.rollback()
+        raise HTTPException(400, str(ex))
+    except Exception as ex:
+        db.rollback()
+        raise HTTPException(502, f"The AI step failed: {ex}")
+    return {"result": res, "project": full(db, p)}
 
 
 @app.post("/api/emails/{eid}/sent", dependencies=[Depends(auth)])

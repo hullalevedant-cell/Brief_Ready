@@ -16,12 +16,12 @@ JWT_SECRET = os.getenv("JWT_SECRET", "").strip() or os.getenv("SESSION_SECRET", 
 JWT_EXPIRY_HOURS = int(os.getenv("JWT_EXPIRY_HOURS", "").strip() or 168)
 
 # Optional email integration (leave blank to keep copy/paste mode)
-SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
-SMTP_PORT = int(os.getenv("SMTP_PORT", "").strip() or 587)
 SMTP_USER = os.getenv("SMTP_USER", "").strip()
-SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").strip()
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip() or ("smtp.gmail.com" if SMTP_USER else "")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "").strip() or 587)
 SMTP_FROM = os.getenv("SMTP_FROM", "").strip() or SMTP_USER
-IMAP_HOST = os.getenv("IMAP_HOST", "").strip()
-IMAP_PORT = int(os.getenv("IMAP_PORT", "").strip() or 993)
 IMAP_USER = os.getenv("IMAP_USER", "").strip() or SMTP_USER
-IMAP_PASSWORD = os.getenv("IMAP_PASSWORD", "") or SMTP_PASSWORD
+IMAP_PASSWORD = os.getenv("IMAP_PASSWORD", "").strip() or SMTP_PASSWORD
+IMAP_HOST = os.getenv("IMAP_HOST", "").strip() or ("imap.gmail.com" if IMAP_USER else "")
+IMAP_PORT = int(os.getenv("IMAP_PORT", "").strip() or 993)
