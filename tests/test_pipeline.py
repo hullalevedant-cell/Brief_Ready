@@ -3,10 +3,11 @@ import os, tempfile
 os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(), "t.db")
 os.environ["GROQ_API_KEY"] = "test-key"
 os.environ["TEAM_PASSWORD"] = ""
+os.environ["DISABLE_AUTH"] = "true"
 
 import pytest
 from fastapi.testclient import TestClient
-from app import crews, extraction, pipeline
+from app import config, crews, extraction, pipeline
 from app.main import app
 from app.schemas import EmailParts, Extraction, FieldItem, QuestionOut, QuestionSet, Verdict, VerdictSet
 
@@ -33,6 +34,8 @@ def fake_extract(ptype, fields, message, kind, questions):
 
 @pytest.fixture(autouse=True)
 def patch_ai(monkeypatch):
+    monkeypatch.setattr(config, "DISABLE_AUTH", True)
+    monkeypatch.setattr(config, "TEAM_PASSWORD", "")
     monkeypatch.setattr(extraction, "extract", fake_extract)
     monkeypatch.setattr(crews, "write_email_parts", lambda name, cust, gaps: (
         QuestionSet(questions=[QuestionOut(key=g["key"], question=f"Please tell us about {g['label'].lower()}.") for g in gaps]),

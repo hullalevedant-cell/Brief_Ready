@@ -11,6 +11,9 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "").strip() or "openai/gpt-oss-120b"
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip() or "sqlite:///./briefready.db"
 TEAM_PASSWORD = os.getenv("TEAM_PASSWORD", "").strip()
+DISABLE_AUTH = os.getenv("DISABLE_AUTH", "").strip().lower() in ("1", "true", "yes", "on")
+JWT_SECRET = os.getenv("JWT_SECRET", "").strip() or os.getenv("SESSION_SECRET", "").strip() or "briefready-dev-secret-change-in-prod"
+JWT_EXPIRY_HOURS = int(os.getenv("JWT_EXPIRY_HOURS", "").strip() or 168)
 
 # Optional email integration (leave blank to keep copy/paste mode)
 SMTP_HOST = os.getenv("SMTP_HOST", "").strip()

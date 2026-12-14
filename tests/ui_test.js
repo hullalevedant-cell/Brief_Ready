@@ -3,13 +3,29 @@ const BASE = "http://127.0.0.1:8766";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const REQ = "Hi! We need a modern website for our bakery. It needs 5 pages and a contact form. I will send the photos later. It should be live by 20 December.";
 (async () => {
+  let cookie = "";
   const dom = await JSDOM.fromURL(BASE + "/", { runScripts: "dangerously", resources: "usable", pretendToBeVisual: true,
-    beforeParse(w) { w.fetch = (u, o) => fetch(new URL(u, BASE), o); w.confirm = () => true; Object.defineProperty(w.navigator, "clipboard", { value: { writeText: async () => {} } }); } });
+    beforeParse(w) {
+      w.fetch = async (u, o = {}) => {
+        const hdrs = Object.assign({}, o.headers || {});
+        if (cookie) hdrs.Cookie = cookie;
+        const r = await fetch(new URL(u, BASE), Object.assign({}, o, { headers: hdrs }));
+        const sc = r.headers.get("set-cookie");
+        if (sc) cookie = sc.split(";")[0];
+        return r;
+      };
+      w.confirm = () => true;
+      Object.defineProperty(w.navigator, "clipboard", { value: { writeText: async () => {} } });
+    } });
   const w = dom.window, d = w.document, app = d.getElementById("app");
   const wait = async (fn, label) => { for (let i = 0; i < 60; i++) { if (fn()) return; await sleep(100); } throw new Error("timeout: " + label); };
   const stray = () => [...app.childNodes].filter(n => n.nodeType !== 1).map(n => n.textContent);
   const btn = t => [...d.querySelectorAll("button")].find(b => b.textContent.trim() === t);
 
+  await wait(() => d.getElementById("demo-login-btn") || d.querySelector("h2"), "auth or dashboard");
+  if (d.getElementById("demo-login-btn")) {
+    d.getElementById("demo-login-btn").click();
+  }
   await wait(() => d.querySelector("h2"), "dashboard");
   console.log("dashboard stray text nodes:", JSON.stringify(stray()));
   const [name, cust] = d.querySelectorAll("input");

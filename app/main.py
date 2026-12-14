@@ -1,12 +1,14 @@
 import json
 from pathlib import Path
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from . import auth as auth_mod
 from . import config, mailer, pipeline
-from .db import Change, EmailDraft, Message, Project, SessionLocal, init_db
+from .auth import AuthPrincipal, get_db, require_auth
+from .db import Change, EmailDraft, Message, Project, User, init_db
 from .llm import LLMUnavailable, llm_ready
 from .templates_data import TYPES
 
@@ -15,17 +17,12 @@ init_db()
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-def auth(x_team_password: str = Header(default="")):
-    if config.TEAM_PASSWORD and x_team_password != config.TEAM_PASSWORD:
-        raise HTTPException(401, "Wrong or missing team password")
+def auth(
+    request: Request,
+    db: Session = Depends(get_db),
+    x_team_password: str = Header(default=""),
+) -> AuthPrincipal | None:
+    return require_auth(request, db, x_team_password)
 
 
 def project_or_404(db: Session, pid: int) -> Project:
@@ -41,9 +38,12 @@ def iso(d):
 
 def full(db: Session, p: Project) -> dict:
     changes = db.query(Change).filter_by(project_id=p.id).order_by(Change.id.desc()).all()
+    owner_name = p.owner.name if p.owner else "Unassigned"
     return {
         "id": p.id, "name": p.name, "type": p.ptype, "type_label": TYPES[p.ptype]["label"], "customer": p.customer,
         "customer_email": p.customer_email,
+        "owner_id": p.owner_id,
+        "owner_name": owner_name,
         "summary": pipeline.summarize(p),
         "fields": [{"key": f.key, "label": f.label, "hint": f.hint, "required": f.required, "value": f.value,
                     "quote": f.quote, "note": f.note, "status": f.status} for f in p.fields],
@@ -60,13 +60,89 @@ def full(db: Session, p: Project) -> dict:
 def c_dict(c: Change, p: Project):
     label = next((f.label for f in p.fields if f.key == c.field_key), "General reply" if not c.field_key else c.field_key)
     return {"id": c.id, "key": c.field_key, "label": label, "old": c.old_value, "new": c.new_value, "quote": c.quote,
-            "kind": c.kind, "status": c.status, "reason": c.reason, "at": iso(c.created_at)}
+            "kind": c.kind, "status": c.status, "reason": c.reason, "actor_name": c.actor_name or None,
+            "actor_id": c.actor_id, "at": iso(c.created_at)}
 
 
 @app.get("/api/config")
 def get_config():
-    return {"auth_required": bool(config.TEAM_PASSWORD), "llm_ready": llm_ready(), "model": config.GROQ_MODEL,
-            "smtp_ready": mailer.smtp_ready(), "imap_ready": mailer.imap_ready()}
+    return {
+        "auth_required": not config.DISABLE_AUTH,
+        "disable_auth": config.DISABLE_AUTH,
+        "team_password_enabled": bool(config.TEAM_PASSWORD),
+        "llm_ready": llm_ready(),
+        "model": config.GROQ_MODEL,
+        "smtp_ready": mailer.smtp_ready(),
+        "imap_ready": mailer.imap_ready(),
+    }
+
+
+class RegisterBody(BaseModel):
+    name: str
+    email: str
+    password: str
+    role: str = "member"
+
+
+class LoginBody(BaseModel):
+    email: str
+    password: str
+
+
+@app.post("/api/auth/register")
+def register(body: RegisterBody, response: Response, db: Session = Depends(get_db)):
+    name = body.name.strip()
+    email = body.email.strip().lower()
+    role = body.role.strip().lower() or "member"
+    if not name:
+        raise HTTPException(400, "Name is required.")
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(400, "Enter a valid email address.")
+    if len(body.password) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters.")
+    if role not in auth_mod.ROLES:
+        raise HTTPException(400, f"Invalid role. Choose from: {', '.join(auth_mod.ROLES)}")
+    if db.query(User).filter_by(email=email).first():
+        raise HTTPException(409, "An account with this email already exists.")
+    try:
+        pw_hash = auth_mod.hash_password(body.password)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    user = User(name=name, email=email, password_hash=pw_hash, role=role)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    auth_mod.set_session_cookie(response, user)
+    return {"user": auth_mod.user_dict(user)}
+
+
+@app.post("/api/auth/login")
+def login_user(body: LoginBody, response: Response, db: Session = Depends(get_db)):
+    email = body.email.strip().lower()
+    user = db.query(User).filter_by(email=email).first()
+    if not user or not auth_mod.verify_password(body.password, user.password_hash):
+        raise HTTPException(401, "Invalid email or password.")
+    auth_mod.set_session_cookie(response, user)
+    return {"user": auth_mod.user_dict(user)}
+
+
+@app.post("/api/auth/logout")
+def logout_user(response: Response):
+    auth_mod.clear_session_cookie(response)
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def me(user: AuthPrincipal | None = Depends(auth)):
+    return {"user": auth_mod.user_dict(user) if user else None}
+
+
+@app.post("/api/auth/demo-login")
+def demo_login(response: Response, db: Session = Depends(get_db)):
+    demo_user = auth_mod.get_or_create_demo_user(db)
+    seeded = auth_mod.seed_demo_project(db, demo_user)
+    auth_mod.set_session_cookie(response, demo_user)
+    return {"user": auth_mod.user_dict(demo_user), "seeded": seeded}
 
 
 @app.get("/api/check", dependencies=[Depends(auth)])
@@ -86,22 +162,37 @@ class NewProject(BaseModel):
     customer_email: str = ""
 
 
-@app.post("/api/projects", dependencies=[Depends(auth)])
-def new_project(body: NewProject, db: Session = Depends(get_db)):
+@app.post("/api/projects")
+def new_project(body: NewProject, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
     try:
-        p = pipeline.create_project(db, body.name, body.type, body.customer, body.customer_email)
+        owner_id = user.id if user else None
+        p = pipeline.create_project(db, body.name, body.type, body.customer, body.customer_email, owner_id=owner_id)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return full(db, p)
 
 
-@app.get("/api/projects", dependencies=[Depends(auth)])
-def list_projects(db: Session = Depends(get_db)):
+@app.get("/api/projects")
+def list_projects(mine: bool = False, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    q = db.query(Project).order_by(Project.id.desc())
+    if mine:
+        if user and user.id is not None:
+            q = q.filter(Project.owner_id == user.id)
+        else:
+            return []
     out = []
-    for p in db.query(Project).order_by(Project.id.desc()):
+    for p in q:
         pend = db.query(Change).filter_by(project_id=p.id, status="pending").count()
-        out.append({"id": p.id, "name": p.name, "type_label": TYPES[p.ptype]["label"], "customer": p.customer,
-                    "summary": pipeline.summarize(p), "pending": pend})
+        out.append({
+            "id": p.id,
+            "name": p.name,
+            "type_label": TYPES[p.ptype]["label"],
+            "customer": p.customer,
+            "owner_id": p.owner_id,
+            "owner_name": p.owner.name if p.owner else "Unassigned",
+            "summary": pipeline.summarize(p),
+            "pending": pend,
+        })
     return out
 
 
@@ -147,11 +238,25 @@ class FieldEdit(BaseModel):
     status: str | None = None
 
 
-@app.patch("/api/projects/{pid}/fields/{key}", dependencies=[Depends(auth)])
-def edit_field(pid: int, key: str, body: FieldEdit, db: Session = Depends(get_db)):
+@app.patch("/api/projects/{pid}/fields/{key}")
+def edit_field(
+    pid: int,
+    key: str,
+    body: FieldEdit,
+    db: Session = Depends(get_db),
+    user: AuthPrincipal | None = Depends(auth),
+):
     p = project_or_404(db, pid)
     try:
-        pipeline.edit_field(db, p, key, body.value, body.status)
+        pipeline.edit_field(
+            db,
+            p,
+            key,
+            body.value,
+            body.status,
+            actor_name=user.name if user else "",
+            actor_id=user.id if user else None,
+        )
     except KeyError:
         raise HTTPException(404, "Field not found")
     except ValueError as e:
@@ -163,14 +268,29 @@ class Resolve(BaseModel):
     value: str | None = None
 
 
-@app.post("/api/projects/{pid}/changes/{cid}/{action}", dependencies=[Depends(auth)])
-def resolve(pid: int, cid: int, action: str, body: Resolve | None = None, db: Session = Depends(get_db)):
+@app.post("/api/projects/{pid}/changes/{cid}/{action}")
+def resolve(
+    pid: int,
+    cid: int,
+    action: str,
+    body: Resolve | None = None,
+    db: Session = Depends(get_db),
+    user: AuthPrincipal | None = Depends(auth),
+):
     p = project_or_404(db, pid)
     c = db.get(Change, cid)
     if not c or c.project_id != pid or action not in ("approve", "reject"):
         raise HTTPException(404, "Not found")
     try:
-        pipeline.resolve_change(db, p, c, action == "approve", body.value if body else None)
+        pipeline.resolve_change(
+            db,
+            p,
+            c,
+            action == "approve",
+            body.value if body else None,
+            actor_name=user.name if user else "",
+            actor_id=user.id if user else None,
+        )
     except ValueError as e:
         raise HTTPException(400, str(e))
     return full(db, p)

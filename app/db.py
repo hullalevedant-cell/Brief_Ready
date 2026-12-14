@@ -16,6 +16,16 @@ class Base(DeclarativeBase):
     pass
 
 
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    email: Mapped[str] = mapped_column(Text, unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(Text)
+    role: Mapped[str] = mapped_column(Text, default="member")  # lead | member | reviewer
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
 class Project(Base):
     __tablename__ = "projects"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -23,7 +33,9 @@ class Project(Base):
     ptype: Mapped[str] = mapped_column(Text)
     customer: Mapped[str] = mapped_column(Text, default="")
     customer_email: Mapped[str] = mapped_column(Text, default="")
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), default=None)
     created_at: Mapped[datetime] = mapped_column(default=now)
+    owner: Mapped[User | None] = relationship()
     fields: Mapped[list["Field"]] = relationship(back_populates="project", cascade="all, delete-orphan", order_by="Field.id")
 
 
@@ -78,6 +90,8 @@ class Change(Base):
     kind: Mapped[str] = mapped_column(Text, default="auto")  # auto | edit | conflict | ambiguous
     status: Mapped[str] = mapped_column(Text, default="applied")  # applied | pending | rejected
     reason: Mapped[str] = mapped_column(Text, default="")
+    actor_name: Mapped[str] = mapped_column(Text, default="")
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), default=None)
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
@@ -86,7 +100,14 @@ def init_db():
     # add columns introduced later to an older database file
     from sqlalchemy import inspect, text
     insp = inspect(engine)
-    for table, col in (("projects", "customer_email"), ("messages", "ext_id")):
+    migrations = (
+        ("projects", "customer_email", "TEXT DEFAULT ''"),
+        ("projects", "owner_id", "INTEGER"),
+        ("messages", "ext_id", "TEXT DEFAULT ''"),
+        ("changes", "actor_name", "TEXT DEFAULT ''"),
+        ("changes", "actor_id", "INTEGER"),
+    )
+    for table, col, ddl in migrations:
         if col not in [c["name"] for c in insp.get_columns(table)]:
             with engine.begin() as cx:
-                cx.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} TEXT DEFAULT ''"))
+                cx.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))

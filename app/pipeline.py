@@ -10,10 +10,23 @@ CLOSED = ("confirmed", "done")
 
 
 # ---------- step 2: create a project with its predefined fields ----------
-def create_project(db: Session, name: str, ptype: str, customer: str = "", customer_email: str = "") -> Project:
+def create_project(
+    db: Session,
+    name: str,
+    ptype: str,
+    customer: str = "",
+    customer_email: str = "",
+    owner_id: int | None = None,
+) -> Project:
     if ptype not in TYPES:
         raise ValueError(f"Unknown project type: {ptype}")
-    p = Project(name=name.strip() or "Untitled project", ptype=ptype, customer=customer.strip(), customer_email=customer_email.strip())
+    p = Project(
+        name=name.strip() or "Untitled project",
+        ptype=ptype,
+        customer=customer.strip(),
+        customer_email=customer_email.strip(),
+        owner_id=owner_id,
+    )
     for key in TYPES[ptype]["fields"]:
         label, hint, req = LIB[key]
         p.fields.append(Field(key=key, label=label, hint=hint, required=req))
@@ -124,7 +137,15 @@ def process_message(db: Session, p: Project, text: str, kind: str | None = None,
 
 
 # ---------- team actions ----------
-def edit_field(db: Session, p: Project, key: str, value: str | None = None, status: str | None = None):
+def edit_field(
+    db: Session,
+    p: Project,
+    key: str,
+    value: str | None = None,
+    status: str | None = None,
+    actor_name: str = "",
+    actor_id: int | None = None,
+):
     f = next((x for x in p.fields if x.key == key), None)
     if not f:
         raise KeyError(key)
@@ -134,24 +155,62 @@ def edit_field(db: Session, p: Project, key: str, value: str | None = None, stat
     new_status = status or f.status
     if value is not None and status is None:
         new_status = "confirmed" if new_val else "missing"
-    _log(db, p, field_key=key, old_value=f.value, new_value=new_val, kind="edit", status="applied",
-         reason=f"Edited by team (status {f.status} to {new_status})")
+    who = actor_name.strip() or "Team"
+    _log(
+        db,
+        p,
+        field_key=key,
+        old_value=f.value,
+        new_value=new_val,
+        kind="edit",
+        status="applied",
+        reason=f"Edited by {who} (status {f.status} to {new_status})",
+        actor_name=who,
+        actor_id=actor_id,
+    )
     f.value, f.status = new_val, new_status
     if value is not None and value.strip() != "":
         f.quote = f.quote or ""
     db.commit()
 
 
-def resolve_change(db: Session, p: Project, change: Change, approve: bool, value: str | None = None):
+def resolve_change(
+    db: Session,
+    p: Project,
+    change: Change,
+    approve: bool,
+    value: str | None = None,
+    actor_name: str = "",
+    actor_id: int | None = None,
+):
     if change.status != "pending":
         raise ValueError("Already resolved")
+    who = actor_name.strip() or "Team"
     if approve and change.field_key:
         f = next(x for x in p.fields if x.key == change.field_key)
         new_val = (value if value is not None else change.new_value).strip()
-        _log(db, p, field_key=f.key, old_value=f.value, new_value=new_val, quote=change.quote,
-             message_id=change.message_id, kind=change.kind, status="applied", reason="Approved by team")
+        _log(
+            db,
+            p,
+            field_key=f.key,
+            old_value=f.value,
+            new_value=new_val,
+            quote=change.quote,
+            message_id=change.message_id,
+            kind=change.kind,
+            status="applied",
+            reason=f"Approved by {who}",
+            actor_name=who,
+            actor_id=actor_id,
+        )
         f.value, f.quote, f.status, f.source_message_id = new_val, change.quote, "confirmed", change.message_id
     change.status = "applied" if approve else "rejected"
+    change.actor_name = who
+    change.actor_id = actor_id
+    if not approve:
+        change.reason = f"Rejected by {who}" + (f" ({change.reason})" if change.reason else "")
+    elif not change.field_key:
+        change.reason = f"Approved by {who}" + (f" ({change.reason})" if change.reason else "")
     db.commit()
 
 

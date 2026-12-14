@@ -52,16 +52,29 @@ pre{white-space:pre-wrap;margin:6px 0 0;font:inherit}
 details summary{cursor:pointer;font-weight:600}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}.proj{cursor:pointer;margin:0}.proj:hover{border-color:var(--acc)}
 .empty{text-align:center;color:var(--mut);padding:26px 10px}
+.auth-card{max-width:440px;margin:48px auto;padding:24px}
+.demo-box{background:var(--soft);border:1px solid var(--acc);border-radius:12px;padding:14px;margin:14px 0}
+.demo-btn{width:100%;padding:11px 16px;font-size:15px}
+.divider{display:flex;align-items:center;gap:10px;color:var(--mut);font-size:12.5px;margin:16px 0}
+.divider::before,.divider::after{content:"";flex:1;height:1px;background:var(--line)}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--soft);padding:4px;border-radius:10px;margin-bottom:14px}
+.tab{border:0;background:transparent;color:var(--mut);padding:7px 10px;border-radius:8px;font-weight:600}
+.tab.on{background:var(--card);color:var(--ink);box-shadow:var(--shadow)}
+.field-lbl{display:block;font-size:12.5px;color:var(--mut);margin:10px 0 4px}
+.owner-tag{font-size:12.5px;color:var(--mut);margin-top:4px;display:flex;align-items:center;gap:6px}
+.chip.user-chip{display:inline-flex;align-items:center;gap:6px;color:var(--ink)}
+.actor-tag{color:var(--acc);font-weight:600}
 </style></head><body><div class="wrap" id="app"></div>
 <script>
-const $app=document.getElementById('app');let CFG={},PW=sessionStorage.getItem('pw')||'';
+const $app=document.getElementById('app');let CFG={},USER=null,PW=sessionStorage.getItem('pw')||'',PROJ_SCOPE='all';
 const mount=(...k)=>$app.replaceChildren(...k.flat(Infinity).filter(Boolean));
 function el(t,p,...k){const e=document.createElement(t);for(const [a,v] of Object.entries(p||{})){if(a==='class')e.className=v;else if(a.startsWith('on'))e[a]=v;else if(v!==false&&v!=null)e.setAttribute(a,v)}
 for(const c of k.flat(Infinity)){if(c==null||c===false)continue;e.append(c.nodeType?c:document.createTextNode(String(c)))}return e}
-async function api(path,opt={}){const r=await fetch('/api'+path,{method:opt.method||'GET',headers:{'Content-Type':'application/json','X-Team-Password':PW},body:opt.body!==undefined?JSON.stringify(opt.body):undefined});
-if(r.status===401){login(!!PW);throw new Error('login')}
+async function api(path,opt={}){const headers={'Content-Type':'application/json'};if(PW)headers['X-Team-Password']=PW;
+const r=await fetch('/api'+path,{method:opt.method||'GET',credentials:'same-origin',headers,body:opt.body!==undefined?JSON.stringify(opt.body):undefined});
+if(r.status===401&&!opt.noAuthRedirect){USER=null;login();throw new Error('login')}
 const txt=await r.text();let d;try{d=JSON.parse(txt)}catch{d=txt}
-if(!r.ok)throw new Error((d&&d.detail)||txt||r.statusText);return d}
+if(!r.ok){const err=new Error((d&&d.detail)||txt||r.statusText);err.status=r.status;throw err}return d}
 function toast(msg,bad){const t=el('div',{class:'banner'+(bad?' err':''),style:'position:fixed;right:14px;bottom:14px;max-width:380px;z-index:9;box-shadow:0 6px 20px #0005;margin:0'},msg);document.body.append(t);setTimeout(()=>t.remove(),bad?8000:2800)}
 async function act(btn,fn){if(btn)btn.disabled=true;try{await fn()}catch(e){if(e.message!=='login')toast(e.message,true)}finally{if(btn)btn.disabled=false}}
 function copy(txt,btn){const ok=()=>{const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=o,1400)};
@@ -70,30 +83,105 @@ try{navigator.clipboard.writeText(txt).then(ok,fb)}catch{fb()}}
 const badge=s=>el('span',{class:'badge b-'+s},s==='awaiting'?'awaiting customer':s);
 const OPEN=['missing','unclear','awaiting'];
 
-function login(retry){mount(el('div',{class:'card',style:'max-width:360px;margin:70px auto'},el('h1',{},'Brief',el('span',{},'Ready')),el('p',{class:'mut'},retry?'Wrong password. Try again.':'Enter the team password.'),
-el('input',{type:'password',id:'pw',placeholder:'Team password',onkeydown:e=>e.key==='Enter'&&document.getElementById('go').click()}),el('p'),el('button',{class:'p',id:'go',onclick:()=>{PW=document.getElementById('pw').value;sessionStorage.setItem('pw',PW);route()}},'Sign in')))}
+function login(mode='signin',errMsg=''){
+  const demoBtn=el('button',{class:'p demo-btn',id:'demo-login-btn',onclick:e=>act(e.target,async()=>{
+    const r=await api('/auth/demo-login',{method:'POST',noAuthRedirect:true});
+    USER=r.user;PROJ_SCOPE='all';route();
+  })},'1-Click Judge Demo Login');
+
+  const email=el('input',{type:'email',id:'auth-email',placeholder:'you@company.com',autocomplete:'email'});
+  const pw=el('input',{type:'password',id:'auth-pw',placeholder:mode==='register'?'At least 6 characters':'Password',autocomplete:mode==='register'?'new-password':'current-password'});
+  const name=el('input',{id:'auth-name',placeholder:'e.g. Riya Sharma',autocomplete:'name'});
+  const role=el('select',{id:'auth-role'},[['member','Team Member'],['lead','Project Lead'],['reviewer','Reviewer']].map(([v,l])=>el('option',{value:v},l)));
+
+  const submit=async btn=>{
+    btn.disabled=true;
+    try{
+      if(mode==='register'){
+        const r=await api('/auth/register',{method:'POST',noAuthRedirect:true,body:{name:name.value,email:email.value,password:pw.value,role:role.value}});
+        USER=r.user;
+      }else{
+        const r=await api('/auth/login',{method:'POST',noAuthRedirect:true,body:{email:email.value,password:pw.value}});
+        USER=r.user;
+      }
+      PROJ_SCOPE='all';route();
+    }catch(e){
+      login(mode,e.message);
+    }finally{if(btn)btn.disabled=false}
+  };
+  const goBtn=el('button',{class:'p',style:'width:100%;margin-top:14px',id:'auth-submit',onclick:e=>submit(e.target)},mode==='register'?'Create Account':'Sign In');
+  pw.onkeydown=e=>{if(e.key==='Enter')submit(goBtn)};
+
+  const legacy=CFG.team_password_enabled?el('details',{style:'margin-top:16px'},
+    el('summary',{class:'mut',style:'font-weight:500'},'Legacy team password'),
+    el('div',{class:'row',style:'margin-top:8px'},
+      el('div',{class:'grow'},el('input',{type:'password',id:'team-pw',placeholder:'Team password'})),
+      el('button',{onclick:()=>{PW=document.getElementById('team-pw').value;sessionStorage.setItem('pw',PW);route()}},'Use password'))):null;
+
+  mount(el('div',{class:'card auth-card'},
+    el('h1',{},'Brief',el('span',{},'Ready')),
+    el('div',{class:'mut',style:'margin-top:4px'},'Personal accounts & client requirement sign-off'),
+    el('div',{class:'demo-box'},
+      demoBtn,
+      el('div',{class:'mut',style:'margin-top:8px;text-align:center;font-size:12.5px'},'Logs in as Atharv (Demo Lead) and loads the Gym booking app sample.')),
+    el('div',{class:'divider'},'or continue with your account'),
+    el('div',{class:'tabs'},
+      el('button',{class:'tab'+(mode==='signin'?' on':''),type:'button',onclick:()=>login('signin')},'Sign In'),
+      el('button',{class:'tab'+(mode==='register'?' on':''),type:'button',onclick:()=>login('register')},'Create Account')),
+    errMsg?el('div',{class:'banner err',style:'margin-bottom:10px'},errMsg):null,
+    mode==='register'?[el('label',{class:'field-lbl'},'Full Name'),name]:null,
+    el('label',{class:'field-lbl'},'Email'),email,
+    mode==='register'?[el('label',{class:'field-lbl'},'Role'),role]:null,
+    el('label',{class:'field-lbl'},'Password'),pw,
+    goBtn,
+    legacy));
+}
+
+async function logout(){
+  try{await api('/auth/logout',{method:'POST',noAuthRedirect:true})}catch{}
+  USER=null;PW='';sessionStorage.removeItem('pw');PROJ_SCOPE='all';location.hash='#/';login();
+}
 
 async function route(){
-  try{CFG=await api('/config');if(CFG.auth_required)await api('/check')}catch(e){if(e.message==='login')return;mount(el('div',{class:'banner err'},e.message));return}
+  try{
+    CFG=await api('/config',{noAuthRedirect:true});
+    const me=await api('/auth/me',{noAuthRedirect:true});
+    USER=me.user||null;
+  }catch(e){
+    if(e.status===401||e.message==='login'){USER=null;login();return}
+    mount(el('div',{class:'banner err'},e.message));return;
+  }
+  if(CFG.auth_required&&!USER){login();return}
   const m=location.hash.match(/^#\/p\/(\d+)/);m?project(+m[1]):dashboard()}
 window.onhashchange=route;
 
-const header=sub=>el('div',{class:'top'},el('div',{},el('h1',{onclick:()=>location.hash='#/'},'Brief',el('span',{},'Ready')),sub&&el('div',{class:'mut'},sub)),
-  el('span',{class:'chip'},CFG.llm_ready?`AI: Groq ${CFG.model}`:'AI not set up'));
+const header=sub=>el('div',{class:'top'},
+  el('div',{},el('h1',{onclick:()=>location.hash='#/'},'Brief',el('span',{},'Ready')),sub&&el('div',{class:'mut'},sub)),
+  el('div',{class:'row'},
+    el('span',{class:'chip'},CFG.llm_ready?`AI: Groq ${CFG.model}`:'AI not set up'),
+    USER?el('span',{class:'chip user-chip'},USER.name,el('span',{class:'badge b-awaiting'},USER.role)):null,
+    USER?el('button',{class:'ghost s',id:'logout-btn',onclick:logout},'Logout'):el('button',{class:'s',onclick:()=>login()},'Sign in')));
 const keyBanner=()=>!CFG.llm_ready&&el('div',{class:'banner'},'GROQ_API_KEY is empty. Add it to your .env file and restart the server. You can still create projects and edit fields by hand.');
 
 async function dashboard(){
-  const [list,types]=await Promise.all([api('/projects'),api('/templates')]);
+  const [allList,types]=await Promise.all([api('/projects'),api('/templates')]);
+  const list=PROJ_SCOPE==='mine'?await api('/projects?mine=true'):allList;
+  const myCount=USER&&USER.id!=null?allList.filter(p=>p.owner_id===USER.id).length:0;
   const name=el('input',{placeholder:'Project name (e.g. Bakery website)'}),cust=el('input',{placeholder:'Customer name'}),cmail=el('input',{placeholder:'Customer email (optional)'}),
     type=el('select',{},types.map(t=>el('option',{value:t.key},`${t.label} (${t.fields} fields)`)));
   const create=el('button',{class:'p',onclick:e=>act(e.target,async()=>{const p=await api('/projects',{method:'POST',body:{name:name.value,type:type.value,customer:cust.value,customer_email:cmail.value}});location.hash='#/p/'+p.id})},'Create project');
-  mount(header('All projects'),keyBanner(),
+  const scopeBtn=(k,lbl)=>el('button',{class:'fc'+(PROJ_SCOPE===k?' on':''),onclick:()=>{PROJ_SCOPE=k;dashboard()}},lbl);
+  mount(header('Projects dashboard'),keyBanner(),
     el('div',{class:'card'},el('h2',{},'New project'),el('div',{class:'row'},el('div',{class:'grow'},name),el('div',{class:'grow'},cust),el('div',{class:'grow'},cmail),el('div',{class:'grow'},type),create)),
-    list.length?el('div',{class:'grid'},list.map(p=>{const s=p.summary,c=s.counts;return el('div',{class:'card proj',onclick:()=>location.hash='#/p/'+p.id},
+    el('div',{class:'row sp',style:'margin-bottom:10px'},
+      el('div',{class:'chips',style:'margin:0'},scopeBtn('all',`All Projects (${allList.length})`),scopeBtn('mine',`My Projects (${myCount})`))),
+    list.length?el('div',{class:'grid'},list.map(p=>{const s=p.summary,c=s.counts,isMine=USER&&USER.id!=null&&p.owner_id===USER.id;return el('div',{class:'card proj',onclick:()=>location.hash='#/p/'+p.id},
       el('div',{class:'row sp'},el('b',{},p.name),s.ready?el('span',{class:'badge b-confirmed'},'ready'):null),
-      el('div',{class:'mut'},p.type_label+(p.customer?' for '+p.customer:'')),el('div',{style:'margin:10px 0 6px'},el('div',{class:'bar'},el('i',{style:`width:${s.progress}%`}))),
+      el('div',{class:'mut'},p.type_label+(p.customer?' for '+p.customer:'')),
+      el('div',{class:'owner-tag'},'Owner: ',el('b',{style:'color:var(--ink);font-weight:500'},p.owner_name||'Unassigned'),isMine?el('span',{class:'badge b-confirmed'},'you'):null),
+      el('div',{style:'margin:10px 0 6px'},el('div',{class:'bar'},el('i',{style:`width:${s.progress}%`}))),
       el('div',{class:'mut'},`${s.required_closed} of ${s.required} required fields confirmed`),
-      el('div',{class:'row',style:'margin-top:8px'},c.missing?el('span',{class:'badge b-missing'},c.missing+' missing'):null,c.unclear?el('span',{class:'badge b-unclear'},c.unclear+' unclear'):null,c.awaiting?el('span',{class:'badge b-awaiting'},c.awaiting+' awaiting'):null,p.pending?el('span',{class:'badge b-unclear'},p.pending+' to approve'):null))})):el('div',{class:'card empty'},'No projects yet. Create one above.'))}
+      el('div',{class:'row',style:'margin-top:8px'},c.missing?el('span',{class:'badge b-missing'},c.missing+' missing'):null,c.unclear?el('span',{class:'badge b-unclear'},c.unclear+' unclear'):null,c.awaiting?el('span',{class:'badge b-awaiting'},c.awaiting+' awaiting'):null,p.pending?el('span',{class:'badge b-unclear'},p.pending+' to approve'):null))})):el('div',{class:'card empty'},PROJ_SCOPE==='mine'?'No projects owned by you yet.':'No projects yet. Create one above.'))}
 
 async function project(id){
   const S={P:await api('/projects/'+id),last:null,text:'',kind:'',filter:'all'};
@@ -105,7 +193,7 @@ async function project(id){
     return el('div',{class:'steps'},names.map((n,i)=>el('div',{class:'step'+(i+1===cur?' on':'')+(i+1<cur?' done':'')},el('b',{},i+1<cur?'\u2713':String(i+1)),n)))}
 
   function topCard(){const P=S.P,s=P.summary,c=s.counts;
-    return el('div',{class:'card'},el('div',{class:'row sp'},el('div',{},el('h2',{style:'margin:0;font-size:20px'},P.name),el('div',{class:'mut'},`${P.type_label}${P.customer?' for '+P.customer:''}`)),
+    return el('div',{class:'card'},el('div',{class:'row sp'},el('div',{},el('h2',{style:'margin:0;font-size:20px'},P.name),el('div',{class:'mut'},`${P.type_label}${P.customer?' for '+P.customer:''}  \u2022  Owner: ${P.owner_name||'Unassigned'}`)),
       el('div',{class:'row'},el('button',{onclick:()=>location.hash='#/'},'All projects'),el('button',{onclick:e=>act(e.target,async()=>copy(await api(`/projects/${id}/brief`),e.target))},'Copy brief'),
         el('button',{class:'ghost',onclick:e=>act(e.target,async()=>{if(confirm('Delete this project?')){await api('/projects/'+id,{method:'DELETE'});location.hash='#/'}})},'Delete'))),
       el('div',{style:'margin:14px 0 4px'},el('div',{class:'bar'},el('i',{style:`width:${s.progress}%`}))),
@@ -160,8 +248,16 @@ async function project(id){
           e0.sent?null:el('button',{onclick:e=>act(e.target,async()=>{await save();set(await api(`/emails/${e0.id}/sent`,{method:'POST'}))})},CFG.smtp_ready?'Mark as sent (sent it myself)':'Mark as sent'))):null);
     if(body)body.value=e0.body;return card}
 
+  function actorNote(c){
+    if(!c.actor_name)return '';
+    if(c.status==='rejected')return `Rejected by ${c.actor_name}`;
+    if(c.kind==='edit')return `Edited by ${c.actor_name}`;
+    if(c.kind==='auto')return `Extracted (${c.actor_name})`;
+    return `Approved by ${c.actor_name}`;
+  }
+
   function logs(){const P=S.P;return [
-    el('details',{class:'card'},el('summary',{},`Change history (${P.history.length})`),P.history.map(c=>el('div',{class:'item mut'},`${new Date(c.at).toLocaleString()}  |  ${c.label}: `,c.old?el('s',{},c.old):'(empty)',' to ',el('b',{},c.new||'(empty)'),`  [${c.kind}, ${c.status}]`+(c.reason?' '+c.reason:'')))),
+    el('details',{class:'card'},el('summary',{},`Change history (${P.history.length})`),P.history.map(c=>{const actor=actorNote(c),extra=c.reason&&c.reason!==actor?c.reason:'';return el('div',{class:'item mut'},`${new Date(c.at).toLocaleString()}  |  ${c.label}: `,c.old?el('s',{},c.old):'(empty)',' to ',el('b',{},c.new||'(empty)'),`  [${c.kind}, ${c.status}]`,actor?['  ',el('span',{class:'actor-tag'},actor)]:null,extra?' — '+extra:'')})),
     el('details',{class:'card'},el('summary',{},`Original messages (${P.messages.length})`),P.messages.map(m=>el('div',{class:'item'},el('span',{class:'badge b-awaiting'},m.kind),' ',el('span',{class:'mut'},new Date(m.at).toLocaleString()),el('pre',{},m.text))))]}
 
   function draw(){const P=S.P;
