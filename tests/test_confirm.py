@@ -11,7 +11,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite:///" + os.path.join(tempfile.mkdte
 from app import config, crews, extraction  # noqa: E402
 from app.db import Base, engine  # noqa: E402
 from app.llm import LLMUnavailable  # noqa: E402
-from app.main import app  # noqa: E402
+from app.main import _RATE_LIMIT_BUCKETS, app  # noqa: E402
 from app.schemas import Extraction, FieldItem, Verdict, VerdictSet  # noqa: E402
 
 
@@ -19,6 +19,7 @@ from app.schemas import Extraction, FieldItem, Verdict, VerdictSet  # noqa: E402
 def clean_db_and_config(monkeypatch):
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
+    _RATE_LIMIT_BUCKETS.clear()
     monkeypatch.setattr(config, "DISABLE_AUTH", False)
     monkeypatch.setattr(config, "TEAM_PASSWORD", "")
     yield
@@ -241,5 +242,176 @@ def test_legacy_db_migration_adds_share_token_and_backfills(monkeypatch):
     assert "status" in cols
     with legacy_engine.connect() as cx:
         tokens = [row[0] for row in cx.execute(text("SELECT share_token FROM projects")).fetchall()]
+        link_rows = cx.execute(text("SELECT project_id, token, revoked FROM share_links")).fetchall()
     assert len(tokens) == 2 and all(tokens) and len(set(tokens)) == 2
+    assert len(link_rows) == 2
+    assert all(revoked == 0 for _, _, revoked in link_rows)
     legacy_engine.dispose()
+
+
+def test_c_valid_token_escapes_html_and_leaks_nothing(monkeypatch):
+    def fake_extract(ptype, fields, message, kind, questions):
+        return Extraction(
+            items=[
+                FieldItem(
+                    key="pages",
+                    value="<script>alert('xss')</script> 5 pages",
+                    quote="<img src=x onerror=alert(1)> 5 pages",
+                    clarity="clear",
+                ),
+                FieldItem(
+                    key="deadline",
+                    value="soon",
+                    quote="launch soon",
+                    clarity="vague",
+                    vague_reason="SECRET_INTERNAL_NOTE_123",
+                ),
+            ]
+        )
+
+    monkeypatch.setattr(extraction, "extract", fake_extract)
+
+    team = make_client()
+    register_lead(team)  # Lead User
+    p1 = team.post(
+        "/api/projects",
+        json={"name": "Alpha <Bakery>", "type": "website", "customer": "Riya", "customer_email": "riya@secret.example"},
+    ).json()
+    team.post(
+        f"/api/projects/{p1['id']}/messages",
+        json={"text": "<img src=x onerror=alert(1)> 5 pages and launch soon"},
+    )
+    team.post("/api/projects", json={"name": "Secret Other Project", "type": "mobile_app", "customer": "Other Corp"})
+
+    # Team endpoints require login
+    anon = make_client()
+    assert anon.get(f"/api/projects/{p1['id']}/share-link").status_code == 401
+    assert anon.post(f"/api/projects/{p1['id']}/share-link/revoke").status_code == 401
+
+    link_res = team.get(f"/api/projects/{p1['id']}/share-link")
+    assert link_res.status_code == 200
+    token = link_res.json()["token"]
+    assert len(token) >= 32
+    assert link_res.json()["revoked"] is False
+
+    page = anon.get(f"/c/{token}")
+    assert page.status_code == 200
+    body = page.text
+    assert "Alpha &lt;Bakery&gt;" in body
+    assert "What we understood" in body
+    assert "Open questions" in body
+    assert "&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt; 5 pages" in body
+    assert "<script>alert('xss')</script>" not in body
+    assert "<img src=x onerror=alert(1)>" not in body
+
+    # Nothing from other projects, team members, history, or internal notes leaks
+    for secret in ("Secret Other Project", "Other Corp", "Lead User", "lead@example.com", "SECRET_INTERNAL_NOTE_123", "riya@secret.example"):
+        assert secret not in body
+
+
+def test_c_invalid_and_revoked_tokens():
+    team = make_client()
+    register_lead(team)
+    p = team.post("/api/projects", json={"name": "Clinic Site", "type": "website"}).json()
+    old_token = team.get(f"/api/projects/{p['id']}/share-link").json()["token"]
+
+    anon = make_client()
+    bad_page = anon.get("/c/nonexistent-token-xyz")
+    assert bad_page.status_code == 404
+    assert "Traceback" not in bad_page.text
+    assert "SQL" not in bad_page.text
+    assert anon.post("/api/public/c/nonexistent-token-xyz/confirm").status_code == 404
+    assert anon.post("/api/public/c/nonexistent-token-xyz/request-change", json={"message": "hi"}).status_code == 404
+
+    # Revoke and generate new token
+    rev = team.post(f"/api/projects/{p['id']}/share-link/revoke")
+    assert rev.status_code == 200
+    new_token = rev.json()["token"]
+    assert new_token != old_token
+
+    revoked_page = anon.get(f"/c/{old_token}")
+    assert revoked_page.status_code == 410
+    assert "revoked" in revoked_page.text.lower()
+    assert anon.post(f"/api/public/c/{old_token}/confirm").status_code == 410
+    assert anon.post(f"/api/public/c/{old_token}/request-change", json={"message": "hi"}).status_code == 410
+
+    # New token works
+    assert anon.get(f"/c/{new_token}").status_code == 200
+
+
+def test_c_double_confirm_is_idempotent_and_logs_customer_link_actor(monkeypatch):
+    def fake_extract(ptype, fields, message, kind, questions):
+        return Extraction(items=[FieldItem(key="pages", value="5 pages", quote="We want 5 pages", clarity="clear")])
+
+    monkeypatch.setattr(extraction, "extract", fake_extract)
+
+    team = make_client()
+    register_lead(team)
+    p = team.post("/api/projects", json={"name": "Yoga Studio", "type": "website", "customer": "Neha"}).json()
+    team.post(f"/api/projects/{p['id']}/messages", json={"text": "We want 5 pages."})
+    token = team.get(f"/api/projects/{p['id']}/share-link").json()["token"]
+
+    anon = make_client()
+    r1 = anon.post(f"/api/public/c/{token}/confirm")
+    assert r1.status_code == 200
+    assert r1.json()["ok"] is True
+    assert r1.json()["already_confirmed"] is False
+
+    # Second confirm is idempotent
+    r2 = anon.post(f"/api/public/c/{token}/confirm")
+    assert r2.status_code == 200
+    assert r2.json()["ok"] is True
+    assert r2.json()["already_confirmed"] is True
+
+    # Already-confirmed page shows friendly message
+    page = anon.get(f"/c/{token}")
+    assert page.status_code == 200
+    assert "already confirmed" in page.text.lower()
+
+    full = team.get(f"/api/projects/{p['id']}").json()
+    confirms = [h for h in full["history"] if h["kind"] == "customer_confirm"]
+    # 1 overall confirm + 1 for the shown confirmed field "pages", no duplicates on second confirm
+    assert len(confirms) == 2
+    assert all(h["actor_name"] == "Customer (link)" for h in confirms)
+    assert any(h["key"] == "pages" for h in confirms)
+
+
+def test_c_request_change_goes_to_approvals_never_edits_confirmed_and_rejects_empty(monkeypatch):
+    def fake_extract(ptype, fields, message, kind, questions):
+        if kind == "request":
+            return Extraction(items=[FieldItem(key="pages", value="5 pages", quote="5 pages", clarity="clear")])
+        raise LLMUnavailable("offline")
+
+    monkeypatch.setattr(extraction, "extract", fake_extract)
+
+    team = make_client()
+    register_lead(team)
+    p = team.post("/api/projects", json={"name": "Dentist Site", "type": "website"}).json()
+    team.post(f"/api/projects/{p['id']}/messages", json={"text": "We need 5 pages."})
+    token = team.get(f"/api/projects/{p['id']}/share-link").json()["token"]
+
+    anon = make_client()
+    # Empty or whitespace-only change rejected
+    assert anon.post(f"/api/public/c/{token}/request-change", json={"message": ""}).status_code == 400
+    assert anon.post(f"/api/public/c/{token}/request-change", json={"message": "   \n  "}).status_code == 400
+    # Over 2000 chars rejected
+    assert anon.post(f"/api/public/c/{token}/request-change", json={"message": "x" * 2001}).status_code == 400
+
+    # Valid change request
+    res = anon.post(
+        f"/api/public/c/{token}/request-change",
+        json={"message": "Actually make it 8 pages with a booking form."},
+    )
+    assert res.status_code == 200
+    assert res.json()["pending_count"] == 1
+
+    full = team.get(f"/api/projects/{p['id']}").json()
+    # Confirmed value is NOT edited by itself
+    pages_field = next(f for f in full["fields"] if f["key"] == "pages")
+    assert pages_field["value"] == "5 pages"
+    assert pages_field["status"] == "confirmed"
+
+    # Item is in team's "Needs your approval" list with customer's text as quote
+    assert len(full["pending"]) == 1
+    assert full["pending"][0]["quote"] == "Actually make it 8 pages with a booking form."
+    assert full["pending"][0]["actor_name"] == "Customer (link)"

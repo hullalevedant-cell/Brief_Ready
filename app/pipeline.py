@@ -6,7 +6,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from sqlalchemy.orm import Session
 from . import config, crews, extraction, mailer, verify
-from .db import Change, EmailDraft, Field, Message, Project, now
+from .db import Change, EmailDraft, Field, Message, Project, ShareLink, new_share_token, now
 from .llm import LLMUnavailable
 from .templates_data import LIB, TYPES
 
@@ -40,9 +40,44 @@ def create_project(
     for key in TYPES[ptype]["fields"]:
         label, hint, req = LIB[key]
         p.fields.append(Field(key=key, label=label, hint=hint, required=req))
+    tok = new_share_token()
+    p.share_token = tok
+    p.share_links.append(ShareLink(token=tok))
     db.add(p)
     db.commit()
     return p
+
+
+def get_or_create_share_link(db: Session, p: Project) -> ShareLink:
+    link = (
+        db.query(ShareLink)
+        .filter_by(project_id=p.id, revoked=False)
+        .order_by(ShareLink.id.desc())
+        .first()
+    )
+    if link:
+        if p.share_token != link.token:
+            p.share_token = link.token
+            db.commit()
+        return link
+    tok = new_share_token()
+    link = ShareLink(project_id=p.id, token=tok, revoked=False)
+    p.share_token = tok
+    db.add(link)
+    db.commit()
+    db.refresh(link)
+    return link
+
+
+def revoke_share_link(db: Session, p: Project) -> ShareLink:
+    db.query(ShareLink).filter_by(project_id=p.id, revoked=False).update({"revoked": True})
+    tok = new_share_token()
+    link = ShareLink(project_id=p.id, token=tok, revoked=False)
+    p.share_token = tok
+    db.add(link)
+    db.commit()
+    db.refresh(link)
+    return link
 
 
 def summarize(p: Project) -> dict:
@@ -166,10 +201,11 @@ def process_message(
     return res
 
 
-def confirm_brief(db: Session, p: Project) -> Project:
+def confirm_brief(db: Session, p: Project, actor_name: str | None = None, mark_fields: bool = False) -> Project:
     if p.customer_confirmed_at is not None and p.status == "customer_confirmed":
         return p
     old_status = p.status or "draft"
+    who = actor_name if actor_name is not None else (p.customer or "Customer")
     p.customer_confirmed_at = now()
     p.status = "customer_confirmed"
     _log(
@@ -181,18 +217,35 @@ def confirm_brief(db: Session, p: Project) -> Project:
         kind="customer_confirm",
         status="applied",
         reason="Confirmed by Customer",
-        actor_name=p.customer or "Customer",
+        actor_name=who,
     )
+    if mark_fields:
+        for f in p.fields:
+            if f.status in CLOSED:
+                _log(
+                    db,
+                    p,
+                    field_key=f.key,
+                    old_value=f.value,
+                    new_value=f.value,
+                    quote=f.quote,
+                    kind="customer_confirm",
+                    status="applied",
+                    reason=f"Confirmed by {who}",
+                    actor_name=who,
+                )
     db.commit()
     db.refresh(p)
     return p
 
 
-def request_customer_change(db: Session, p: Project, message: str) -> dict:
+def request_customer_change(db: Session, p: Project, message: str, actor_name: str | None = None) -> dict:
     text = (message or "").strip()
     if not text:
         raise ValueError("Message cannot be empty.")
-    actor = p.customer or "Customer"
+    if len(text) > 2000:
+        raise ValueError("Message must be 2000 characters or fewer.")
+    actor = actor_name if actor_name is not None else (p.customer or "Customer")
     sp = db.begin_nested()
     try:
         res = process_message(

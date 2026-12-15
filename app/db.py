@@ -14,7 +14,7 @@ def now():
 
 
 def new_share_token():
-    return secrets.token_urlsafe(18)
+    return secrets.token_urlsafe(32)
 
 
 class Base(DeclarativeBase):
@@ -45,6 +45,17 @@ class Project(Base):
     created_at: Mapped[datetime] = mapped_column(default=now)
     owner: Mapped[User | None] = relationship()
     fields: Mapped[list["Field"]] = relationship(back_populates="project", cascade="all, delete-orphan", order_by="Field.id")
+    share_links: Mapped[list["ShareLink"]] = relationship(back_populates="project", cascade="all, delete-orphan", order_by="ShareLink.id.desc()")
+
+
+class ShareLink(Base):
+    __tablename__ = "share_links"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), index=True)
+    token: Mapped[str] = mapped_column(Text, unique=True, index=True, default=new_share_token)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    revoked: Mapped[bool] = mapped_column(default=False)
+    project: Mapped[Project] = relationship(back_populates="share_links")
 
 
 class Field(Base):
@@ -132,3 +143,14 @@ def init_db():
         for (pid,) in rows:
             cx.execute(text("UPDATE projects SET share_token = :tok WHERE id = :pid"), {"tok": new_share_token(), "pid": pid})
         cx.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_projects_share_token ON projects (share_token)"))
+        if "share_links" in insp.get_table_names() or True:
+            missing_links = cx.execute(text(
+                "SELECT id, share_token FROM projects "
+                "WHERE id NOT IN (SELECT DISTINCT project_id FROM share_links)"
+            )).fetchall()
+            for pid, tok in missing_links:
+                token_val = tok or new_share_token()
+                cx.execute(
+                    text("INSERT INTO share_links (project_id, token, created_at, revoked) VALUES (:pid, :tok, :ts, 0)"),
+                    {"pid": pid, "tok": token_val, "ts": now()},
+                )
