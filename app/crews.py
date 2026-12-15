@@ -54,12 +54,19 @@ def build_review_crew() -> Crew:
     reviewer = Agent(
         role="Reply Reviewer",
         goal="Decide whether each answer in a customer's reply is clear enough to confirm, or ambiguous and needs the team.",
-        backstory="You are careful and strict. 'ok', 'sure', 'as you think', 'maybe', 'something like' are NOT clear answers.",
+        backstory=("You are careful and strict with English and Hinglish replies. "
+                   "'ok', 'sure', 'as you think', 'maybe', 'something like', 'haan theek hai', 'theek hai' are NOT clear answers. "
+                   "Vague time phrases ('before the new year', 'ASAP', 'soon', 'quickly', 'end of the month', 'next week', "
+                   "'in a few days', 'jaldi chahiye') and tentative Hinglish ('7 pages chalega', 'shayed', 'lagbhag', 'baad mein') "
+                   "are always 'ambiguous'."),
         llm=llm, allow_delegation=False, verbose=False)
     t = Task(
         description=("Customer reply:\n{reply}\n\nOpen questions:\n{questions}\n\nProposed answers (key | value | quote):\n{proposals}\n\n"
                      "For each proposed answer return verdict 'clear' (two people would build the same thing) or 'ambiguous', "
-                     "with a short reason. Set general_agreement_only to true if the reply gives no specifics at all."),
+                     "with a short reason. Mark vague time phrases ('before the new year', 'ASAP', 'soon', 'quickly', "
+                     "'end of the month', 'next week', 'in a few days', 'jaldi chahiye') and tentative Hinglish ('chalega', "
+                     "'shayed', 'thoda', 'baad mein') as 'ambiguous'. Set general_agreement_only to true if the reply "
+                     "(e.g. 'ok sure', 'haan theek hai') gives no concrete specifics at all."),
         expected_output="A JSON object with 'verdicts' (key, verdict, reason), 'general_agreement_only' and 'note'.",
         agent=reviewer, output_pydantic=VerdictSet)
     return Crew(agents=[reviewer], tasks=[t], process=Process.sequential, verbose=False)

@@ -82,6 +82,23 @@ pytest -q
 The tests replace the AI calls with fakes, so they run without a key. They cover the whole flow, including invented
 quotes, conflicts, approvals, the email cycle and the fallback.
 
+## Running the accuracy test
+
+`tests/accuracy/requests.json` holds 25 varied client requests (websites, mobile apps, online stores, plus Hinglish and vague-time cases) with proposed field labels (`confirmed`, `unclear`, `missing`). Run the parser pipeline across all 25 requests and write `docs/accuracy_report.md`:
+
+```bash
+python tests/accuracy/run.py
+```
+
+- When `GROQ_API_KEY` is set in `.env`, `run.py` uses the live Groq model and compares the results against `docs/accuracy_baseline.md`.
+- Without an API key (or with `--mock`), it falls back to a mocked parser so the script still runs offline:
+
+```bash
+python tests/accuracy/run.py --mock
+```
+
+A fixed 5-case subset also runs inside `pytest -q` with mocked AI (`tests/test_accuracy.py`).
+
 ## Not done yet (honest list)
 
 - The email send/read code is tested with mocks only, not against a real mail server.
