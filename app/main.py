@@ -84,9 +84,21 @@ def full(db: Session, p: Project) -> dict:
                     "quote": f.quote, "note": f.note, "status": f.status} for f in p.fields],
         "messages": [{"id": m.id, "kind": m.kind, "text": m.text, "at": iso(m.created_at)}
                      for m in db.query(Message).filter_by(project_id=p.id).order_by(Message.id)],
-        "emails": [{"id": e.id, "round": e.round, "subject": e.subject, "body": e.body, "sent": e.sent,
-                    "llm_used": e.llm_used, "questions": json.loads(e.questions), "at": iso(e.created_at)}
-                   for e in db.query(EmailDraft).filter_by(project_id=p.id).order_by(EmailDraft.id.desc())],
+        "emails": [
+            {
+                "id": e.id,
+                "round": e.round,
+                "subject": e.subject,
+                "body": e.body,
+                "sent": e.sent,
+                "llm_used": e.llm_used,
+                "source": e.source or ("ai" if e.llm_used else "template"),
+                "fail_reason": "" if (e.source == "ai" or (not e.source and e.llm_used)) else (e.fail_reason or ""),
+                "questions": json.loads(e.questions),
+                "at": iso(e.created_at),
+            }
+            for e in db.query(EmailDraft).filter_by(project_id=p.id).order_by(EmailDraft.id.desc())
+        ],
         "pending": [c_dict(c, p) for c in changes if c.status == "pending"],
         "history": [c_dict(c, p) for c in changes if c.status != "pending"],
     }
@@ -347,10 +359,27 @@ def resolve(
 def draft(pid: int, db: Session = Depends(get_db)):
     p = project_or_404(db, pid)
     try:
-        pipeline.draft_email(db, p)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    return full(db, p)
+        e = pipeline.draft_email(db, p)
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    return {**full(db, p), "source": e.source, "fail_reason": e.fail_reason}
+
+
+@app.post("/api/projects/{pid}/email/draft/retry", dependencies=[Depends(auth)])
+def retry_draft_ai(pid: int, db: Session = Depends(get_db)):
+    p = project_or_404(db, pid)
+    try:
+        e, replaced, fail_reason = pipeline.retry_draft_ai(db, p)
+    except KeyError:
+        raise HTTPException(404, "No draft found to retry")
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    return {
+        **full(db, p),
+        "replaced": replaced,
+        "source": e.source if replaced else "template",
+        "fail_reason": "" if replaced else fail_reason,
+    }
 
 
 class EmailEdit(BaseModel):

@@ -243,6 +243,12 @@ async function project(id){
       ?el('button',{id:'check-gmail-reply-btn',onclick:e=>{const b=e.target;const orig=b.textContent;b.textContent='Checking Gmail...';return act(b,async()=>{const r=await api(`/projects/${id}/replies/check`,{method:'POST'});S.last=r.result||null;set(r.project);toast(r.check.new_replies?`${r.check.new_replies} Gmail reply(s) processed`:(r.check.already_read?'No new unseen replies (already read)':`No unseen replies matching [BR-${P.id}] yet`))}).finally(()=>{b.textContent=orig})}},'Check Gmail for Reply')
       :el('button',{id:'check-gmail-reply-btn',disabled:true,style:'cursor:not-allowed',title:'Configure SMTP_USER/SMTP_PASSWORD or IMAP_USER/IMAP_PASSWORD in .env to poll Gmail'},'Check Gmail for Reply');
     const simBtn=el('button',{id:'simulate-reply-btn',onclick:e=>{const b=e.target;const orig=b.textContent;b.textContent='Simulating...';return act(b,async()=>{const r=await api(`/projects/${id}/replies/simulate`,{method:'POST'});S.last=r.result||null;set(r.project);toast(`Simulated reply: ${r.result.applied.length} updated, ${r.result.pending.length} to approve`)}).finally(()=>{b.textContent=orig})}},'Simulate Reply (No Email Needed)');
+    const draftSrc=e0?(e0.source||(e0.llm_used?'ai':'template')):'';
+    const setDraftBusy=busy=>{S.drafting=busy;document.querySelectorAll('#draft-email-btn,#retry-ai-draft-btn').forEach(b=>{b.disabled=busy})};
+    const runDraft=async(path,onDone)=>{if(S.drafting)return;setDraftBusy(true);try{const r=await api(path,{method:'POST'});set(r);if(onDone)onDone(r)}catch(e){if(e.message!=='login')toast(e.message,true)}finally{setDraftBusy(false)}};
+    const draftBtn=el('button',{id:'draft-email-btn',class:'p',disabled:!!S.drafting,onclick:()=>runDraft(`/projects/${id}/email/draft`)},e0?'Draft a new email':'Draft confirmation email');
+    const retryAiBtn=(e0&&draftSrc==='template'&&!e0.sent)?el('button',{id:'retry-ai-draft-btn',disabled:!!S.drafting,onclick:()=>runDraft(`/projects/${id}/email/draft/retry`,r=>{toast(r.replaced?'AI draft generated':`Template kept: ${r.fail_reason||'AI unavailable'}`,!r.replaced)})},'Try AI again'):null;
+    const draftBadge=e0?(draftSrc==='ai'?el('span',{id:'draft-source-badge',class:'badge b-confirmed',style:'text-transform:none'},'AI-written'):el('span',{id:'draft-source-badge',class:'badge b-unclear',style:'text-transform:none'},`Template: ${e0.fail_reason||'AI unavailable'}`)):null;
     const card=el('div',{class:'card'},
       el('div',{class:'row sp',style:'margin-bottom:10px'},
         el('h2',{style:'margin:0'},'Confirmation email'),
@@ -251,8 +257,8 @@ async function project(id){
       el('div',{class:'row',style:'margin-bottom:10px'},el('div',{class:'grow'},em),
         el('button',{onclick:e=>act(e.target,async()=>{set(await api('/projects/'+id,{method:'PATCH',body:{customer_email:em.value}}));toast('Email address saved')})},'Save address')),
       el('div',{class:'row',style:'margin-bottom:10px'},checkBtn,simBtn),
-      el('div',{class:'row'},el('button',{class:'p',onclick:e=>act(e.target,()=>run(`/projects/${id}/email/draft`,'POST'))},e0?'Draft a new email':'Draft confirmation email'),el('span',{class:'mut'},'Asks about everything still missing or unclear.')),
-      e0?el('div',{style:'margin-top:12px'},el('div',{class:'mut',style:'margin-bottom:6px'},`Round ${e0.round}`+(e0.sent?' (sent)':' (draft)')+` \u2022 Subject tag [BR-${P.id}] added on send`+(e0.llm_used?'':' | AI unavailable, plain template used')),
+      el('div',{class:'row'},draftBtn,retryAiBtn,el('span',{class:'mut'},'Asks about everything still missing or unclear.')),
+      e0?el('div',{style:'margin-top:12px'},el('div',{class:'row',style:'margin-bottom:6px'},draftBadge,el('span',{class:'mut'},`Round ${e0.round}`+(e0.sent?' (sent)':' (draft)')+` \u2022 Subject tag [BR-${P.id}] added on send`)),
         sub=el('input',{value:e0.subject}),el('div',{style:'height:8px'}),body=el('textarea',{style:'min-height:300px'}),
         el('div',{class:'row',style:'margin-top:10px'},el('button',{onclick:e=>copy(`Subject: ${sub.value}\n\n${body.value}`,e.target)},'Copy email'),
           el('button',{onclick:e=>act(e.target,async()=>{await save();toast('Saved')})},'Save edits'),

@@ -1,10 +1,19 @@
 """The whole flow from the flowchart, in plain Python. Every step is a small function."""
 import json
+import threading
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from sqlalchemy.orm import Session
 from . import config, crews, extraction, mailer, verify
 from .db import Change, EmailDraft, Field, Message, Project, now
+from .llm import LLMUnavailable
 from .templates_data import LIB, TYPES
+
+DRAFT_AI_TIMEOUT_SECONDS = 30.0
+DRAFT_RETRY_DELAYS = (1.0, 3.0)
+_DRAFT_LOCKS_GUARD = threading.Lock()
+_DRAFT_LOCKS: dict[int, threading.Lock] = {}
 
 OPEN = ("missing", "unclear", "awaiting")
 CLOSED = ("confirmed", "done")
@@ -327,19 +336,84 @@ def gaps(p: Project) -> list[Field]:
     return [f for f in p.fields if (f.required and f.status in OPEN) or (not f.required and f.status in ("unclear", "awaiting"))]
 
 
-def draft_email(db: Session, p: Project) -> EmailDraft:
-    gs = gaps(p)
-    if not gs:
-        raise ValueError("Nothing is left to ask: every required field is confirmed.")
-    gl = [{"key": f.key, "label": f.label, "hint": f.hint, "value": f.value} for f in gs]
-    llm_used, intro, closing, subject = True, None, None, None
-    qmap = {}
-    try:
-        qset, parts = crews.write_email_parts(p.name, p.customer, gl)
-        qmap = {q.key: q.question.strip() for q in qset.questions if q.question.strip()}
-        subject, intro, closing = parts.subject, parts.intro, parts.closing
-    except Exception:
-        llm_used = False
+def _project_draft_lock(project_id: int) -> threading.Lock:
+    with _DRAFT_LOCKS_GUARD:
+        lock = _DRAFT_LOCKS.get(project_id)
+        if lock is None:
+            lock = threading.Lock()
+            _DRAFT_LOCKS[project_id] = lock
+        return lock
+
+
+def _human_ai_error(exc: Exception) -> str:
+    if isinstance(exc, LLMUnavailable):
+        return "API key missing or invalid"
+    if isinstance(exc, (TimeoutError, FuturesTimeout)):
+        return "AI service timed out"
+    msg = str(exc).lower()
+    if any(k in msg for k in ("api_key", "api key", "invalid_api_key", "401", "unauthorized", "authentication")):
+        return "API key missing or invalid"
+    if any(k in msg for k in ("timed out", "timeout")):
+        return "AI service timed out"
+    if any(k in msg for k in ("429", "rate limit", "rate_limit", "too many requests")):
+        return "AI rate limit reached"
+    if any(k in msg for k in ("connection", "network", "dns", "name or service", "unreachable", "reset by peer", "broken pipe")):
+        return "Network error reaching AI service"
+    if any(k in msg for k in ("json", "validation", "pydantic", "bad output", "invalid output", "expecting value")):
+        return "AI returned an unreadable response"
+    return "AI service unavailable"
+
+
+def _is_non_retryable_ai_error(exc: Exception) -> bool:
+    return isinstance(exc, LLMUnavailable) or _human_ai_error(exc) == "API key missing or invalid"
+
+
+def _call_email_ai_with_retries(
+    project_name: str, customer: str, gaps_list: list[dict]
+) -> tuple[bool, dict[str, str], str | None, str | None, str | None, str]:
+    deadline = time.monotonic() + DRAFT_AI_TIMEOUT_SECONDS
+    max_attempts = 1 + len(DRAFT_RETRY_DELAYS)
+    last_exc: Exception | None = None
+
+    for attempt in range(max_attempts):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            last_exc = TimeoutError("AI service timed out")
+            break
+        ex = ThreadPoolExecutor(max_workers=1)
+        try:
+            fut = ex.submit(crews.write_email_parts, project_name, customer, gaps_list)
+            qset, parts = fut.result(timeout=remaining)
+            qmap = {q.key: q.question.strip() for q in qset.questions if q.question.strip()}
+            subject = (parts.subject or "").strip()
+            intro = (parts.intro or "").strip()
+            closing = (parts.closing or "").strip()
+            if not subject or not intro or not closing:
+                raise ValueError("AI returned an invalid output")
+            return True, qmap, subject, intro, closing, ""
+        except Exception as exc:
+            last_exc = exc
+            if _is_non_retryable_ai_error(exc) or attempt >= len(DRAFT_RETRY_DELAYS):
+                break
+            delay = DRAFT_RETRY_DELAYS[attempt]
+            if deadline - time.monotonic() <= delay:
+                last_exc = TimeoutError("AI service timed out")
+                break
+            time.sleep(delay)
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
+
+    return False, {}, None, None, None, _human_ai_error(last_exc or RuntimeError("AI service unavailable"))
+
+
+def _render_email_content(
+    p: Project,
+    gs: list[Field],
+    qmap: dict[str, str],
+    subject: str | None,
+    intro: str | None,
+    closing: str | None,
+) -> tuple[str, str, list[dict]]:
     subject = subject or f"Quick questions about your project: {p.name}"
     intro = intro or "Thank you for your request. Before we start, we would like to confirm a few details so that we build exactly what you need."
     closing = closing or "Please reply to the numbered questions above. If something is not decided yet, just tell us and we will wait."
@@ -360,12 +434,73 @@ def draft_email(db: Session, p: Project) -> EmailDraft:
         if f.quote:
             lines.append(f"   (You wrote: \u201c{f.quote}\u201d)")
     lines += ["", closing, "", "Thanks,", "[Your name]"]
-    rnd = db.query(EmailDraft).filter_by(project_id=p.id).count() + 1
-    e = EmailDraft(project_id=p.id, round=rnd, subject=subject, body="\n".join(lines),
-                   questions=json.dumps(questions), llm_used=llm_used)
-    db.add(e)
-    db.commit()
-    return e
+    return subject, "\n".join(lines), questions
+
+
+def draft_email(db: Session, p: Project) -> EmailDraft:
+    with _project_draft_lock(p.id):
+        gs = gaps(p)
+        if not gs:
+            raise ValueError("Nothing is left to ask: every required field is confirmed.")
+
+        latest = db.query(EmailDraft).filter_by(project_id=p.id).order_by(EmailDraft.id.desc()).first()
+        if latest is not None and not latest.sent:
+            latest_keys = [q["key"] for q in json.loads(latest.questions or "[]")]
+            current_keys = [f.key for f in gs]
+            if latest_keys == current_keys:
+                latest_msg = db.query(Message).filter_by(project_id=p.id).order_by(Message.id.desc()).first()
+                latest_chg = db.query(Change).filter_by(project_id=p.id).order_by(Change.id.desc()).first()
+                msg_newer = latest_msg is not None and latest_msg.created_at > latest.created_at
+                chg_newer = latest_chg is not None and latest_chg.created_at > latest.created_at
+                if not msg_newer and not chg_newer:
+                    return latest
+
+        gl = [{"key": f.key, "label": f.label, "hint": f.hint, "value": f.value} for f in gs]
+        ok, qmap, subject, intro, closing, fail_reason = _call_email_ai_with_retries(p.name, p.customer, gl)
+        subject_out, body_out, questions = _render_email_content(p, gs, qmap, subject, intro, closing)
+        rnd = db.query(EmailDraft).filter_by(project_id=p.id).count() + 1
+        e = EmailDraft(
+            project_id=p.id,
+            round=rnd,
+            subject=subject_out,
+            body=body_out,
+            questions=json.dumps(questions),
+            llm_used=ok,
+            source="ai" if ok else "template",
+            fail_reason="" if ok else fail_reason,
+        )
+        db.add(e)
+        db.commit()
+        return e
+
+
+def retry_draft_ai(db: Session, p: Project, draft_id: int | None = None) -> tuple[EmailDraft, bool, str]:
+    with _project_draft_lock(p.id):
+        e = (
+            db.get(EmailDraft, draft_id)
+            if draft_id is not None
+            else db.query(EmailDraft).filter_by(project_id=p.id).order_by(EmailDraft.id.desc()).first()
+        )
+        if not e or e.project_id != p.id:
+            raise KeyError("Draft not found")
+        if e.sent:
+            raise ValueError("Cannot replace a draft that has already been sent.")
+        gs = gaps(p)
+        if not gs:
+            raise ValueError("Nothing is left to ask: every required field is confirmed.")
+        gl = [{"key": f.key, "label": f.label, "hint": f.hint, "value": f.value} for f in gs]
+        ok, qmap, subject, intro, closing, fail_reason = _call_email_ai_with_retries(p.name, p.customer, gl)
+        if not ok:
+            return e, False, fail_reason
+        subject_out, body_out, questions = _render_email_content(p, gs, qmap, subject, intro, closing)
+        e.subject = subject_out
+        e.body = body_out
+        e.questions = json.dumps(questions)
+        e.llm_used = True
+        e.source = "ai"
+        e.fail_reason = ""
+        db.commit()
+        return e, True, ""
 
 
 def mark_sent(db: Session, p: Project, e: EmailDraft):

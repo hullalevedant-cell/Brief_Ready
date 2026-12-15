@@ -83,6 +83,8 @@ class EmailDraft(Base):
     questions: Mapped[str] = mapped_column(Text, default="[]")  # JSON: [{number,key,question}]
     sent: Mapped[bool] = mapped_column(default=False)
     llm_used: Mapped[bool] = mapped_column(default=True)
+    source: Mapped[str] = mapped_column(Text, default="ai")  # ai | template
+    fail_reason: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
@@ -117,12 +119,15 @@ def init_db():
         ("messages", "ext_id", "TEXT DEFAULT ''"),
         ("changes", "actor_name", "TEXT DEFAULT ''"),
         ("changes", "actor_id", "INTEGER"),
+        ("emails", "source", "TEXT DEFAULT 'ai'"),
+        ("emails", "fail_reason", "TEXT DEFAULT ''"),
     )
     for table, col, ddl in migrations:
         if col not in [c["name"] for c in insp.get_columns(table)]:
             with engine.begin() as cx:
                 cx.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
     with engine.begin() as cx:
+        cx.execute(text("UPDATE emails SET source = CASE WHEN llm_used THEN 'ai' ELSE 'template' END WHERE source IS NULL OR source = '' OR (NOT llm_used AND source = 'ai')"))
         rows = cx.execute(text("SELECT id FROM projects WHERE share_token IS NULL OR share_token = ''")).fetchall()
         for (pid,) in rows:
             cx.execute(text("UPDATE projects SET share_token = :tok WHERE id = :pid"), {"tok": new_share_token(), "pid": pid})
