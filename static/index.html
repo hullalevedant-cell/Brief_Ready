@@ -64,6 +64,14 @@ details summary{cursor:pointer;font-weight:600}
 .owner-tag{font-size:12.5px;color:var(--mut);margin-top:4px;display:flex;align-items:center;gap:6px}
 .chip.user-chip{display:inline-flex;align-items:center;gap:6px;color:var(--ink)}
 .actor-tag{color:var(--acc);font-weight:600}
+.hero-link{border:1.5px solid var(--acc);background:linear-gradient(135deg,color-mix(in srgb,var(--acc) 8%,var(--card)),var(--card) 65%);box-shadow:0 4px 18px color-mix(in srgb,var(--acc) 14%,transparent)}
+.hero-link h2{font-size:17px;margin:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.hero-pill{font:700 10.5px system-ui;padding:3px 9px;border-radius:99px;background:var(--acc);color:var(--accfg);letter-spacing:.04em;text-transform:uppercase}
+.link-bar{display:flex;gap:8px;align-items:stretch;margin-top:10px;flex-wrap:wrap}
+.link-bar input{flex:1;min-width:220px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;background:var(--card);border:1.5px solid var(--line);padding:9px 12px}
+.link-bar input:focus{border-color:var(--acc)}
+.copy-cta{padding:9px 18px;font-size:14px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-shadow:0 2px 8px color-mix(in srgb,var(--acc) 28%,transparent)}
+.copy-cta:hover{filter:brightness(1.06)}
 </style></head><body><div class="wrap" id="app"></div>
 <script>
 const $app=document.getElementById('app');let CFG={},USER=null,PW=sessionStorage.getItem('pw')||'',PROJ_SCOPE='all';
@@ -282,19 +290,21 @@ async function project(id){
 
   function customerLinkCard(){const P=S.P,tok=P.share_token||'',url=tok?`${location.origin}/c/${tok}`:'';
     const inp=el('input',{id:'customer-link-input',readonly:'readonly',value:url,onclick:e=>e.target.select()});
-    return el('div',{class:'card',id:'customer-link-box'},
-      el('div',{class:'row sp',style:'margin-bottom:8px'},
-        el('h2',{style:'margin:0'},'Customer link'),
-        url?el('a',{class:'mut',href:url,target:'_blank',rel:'noopener',style:'font-size:12.5px'},'Open'):null),
-      el('div',{class:'mut',style:'margin-bottom:8px'},'Share this link so your customer can review and confirm without logging in.'),
-      inp,
-      el('div',{class:'row',style:'margin-top:8px'},
-        el('button',{id:'copy-customer-link-btn',disabled:!url,onclick:e=>copy(url,e.target,'Link copied!')},'Copy link'),
-        el('button',{id:'revoke-customer-link-btn',class:'ghost',onclick:e=>act(e.target,async()=>{const r=await api(`/projects/${id}/share-link/revoke`,{method:'POST'});set(r.project);toast('Old link revoked and new link generated')})},'Revoke')))}
+    const stateBadge=P.customer_confirmed_at?el('span',{class:'badge b-confirmed'},'Confirmed by customer'):(P.status==='changes_requested'?el('span',{class:'badge b-unclear'},'Changes requested'):el('span',{class:'badge b-awaiting'},'Ready to share'));
+    return el('div',{class:'card hero-link',id:'customer-link-box'},
+      el('div',{class:'row sp'},
+        el('div',{},
+          el('h2',{},'Customer Confirmation Link',el('span',{class:'hero-pill'},'No Login Required'),stateBadge),
+          el('div',{class:'mut',style:'margin-top:3px'},'Send this 1-click link to your client so they can review what you understood, confirm, or request changes.')),
+        el('button',{id:'revoke-customer-link-btn',class:'ghost s',title:'Invalidate the current link and generate a new one',onclick:e=>act(e.target,async()=>{const r=await api(`/projects/${id}/share-link/revoke`,{method:'POST'});set(r.project);toast('Old link revoked and new link generated')})},'Revoke & rotate')),
+      el('div',{class:'link-bar'},
+        inp,
+        el('button',{id:'copy-customer-link-btn',class:'p copy-cta',disabled:!url,onclick:e=>copy(url,e.target,'Confirmation link copied — ready to send!')},'\uD83D\uDD17 Copy link'),
+        url?el('a',{href:url,target:'_blank',rel:'noopener',style:'text-decoration:none'},el('button',{type:'button',style:'height:100%'},'Open page \u2197')):null))}
 
   function draw(){const P=S.P;
-    mount(header(null),keyBanner(),stepper(),topCard(),
-      el('div',{class:'cols'},el('div',{},fieldsCard(),logs()),el('div',{},approvalsCard(),customerLinkCard(),pasteCard(),resultCard(),emailCard())))}
+    mount(header(null),keyBanner(),stepper(),topCard(),customerLinkCard(),
+      el('div',{class:'cols'},el('div',{},fieldsCard(),logs()),el('div',{},approvalsCard(),pasteCard(),resultCard(),emailCard())))}
   draw()}
 route();
 </script></body></html>
