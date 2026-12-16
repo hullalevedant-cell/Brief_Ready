@@ -29,11 +29,24 @@ def auth(
     return require_auth(request, db, x_team_password)
 
 
-def project_or_404(db: Session, pid: int) -> Project:
+def require_project_access(p: Project, user: AuthPrincipal | None) -> Project:
+    if user is None or user.role == "lead":
+        return p
+    if p.owner_id is None or p.owner_id != user.id:
+        raise HTTPException(403, "You do not have access to this project.")
+    return p
+
+
+def require_not_reviewer(user: AuthPrincipal | None, action: str = "perform this action") -> None:
+    if user is not None and user.role == "reviewer":
+        raise HTTPException(403, f"Reviewers cannot {action}.")
+
+
+def project_or_404(db: Session, pid: int, user: AuthPrincipal | None = None) -> Project:
     p = db.get(Project, pid)
     if not p:
         raise HTTPException(404, "Project not found")
-    return p
+    return require_project_access(p, user)
 
 
 _RATE_LIMIT_LOCK = threading.Lock()
@@ -200,7 +213,7 @@ class LoginBody(BaseModel):
 
 
 @app.post("/api/auth/register")
-def register(body: RegisterBody, response: Response, db: Session = Depends(get_db)):
+def register(body: RegisterBody, request: Request, response: Response, db: Session = Depends(get_db)):
     name = body.name.strip()
     email = body.email.strip().lower()
     role = body.role.strip().lower() or "member"
@@ -222,17 +235,17 @@ def register(body: RegisterBody, response: Response, db: Session = Depends(get_d
     db.add(user)
     db.commit()
     db.refresh(user)
-    auth_mod.set_session_cookie(response, user)
+    auth_mod.set_session_cookie(response, user, request=request)
     return {"user": auth_mod.user_dict(user)}
 
 
 @app.post("/api/auth/login")
-def login_user(body: LoginBody, response: Response, db: Session = Depends(get_db)):
+def login_user(body: LoginBody, request: Request, response: Response, db: Session = Depends(get_db)):
     email = body.email.strip().lower()
     user = db.query(User).filter_by(email=email).first()
     if not user or not auth_mod.verify_password(body.password, user.password_hash):
         raise HTTPException(401, "Invalid email or password.")
-    auth_mod.set_session_cookie(response, user)
+    auth_mod.set_session_cookie(response, user, request=request)
     return {"user": auth_mod.user_dict(user)}
 
 
@@ -248,10 +261,10 @@ def me(user: AuthPrincipal | None = Depends(auth)):
 
 
 @app.post("/api/auth/demo-login")
-def demo_login(response: Response, db: Session = Depends(get_db)):
+def demo_login(request: Request, response: Response, db: Session = Depends(get_db)):
     demo_user = auth_mod.get_or_create_demo_user(db)
     seeded = auth_mod.seed_demo_project(db, demo_user)
-    auth_mod.set_session_cookie(response, demo_user)
+    auth_mod.set_session_cookie(response, demo_user, request=request)
     return {"user": auth_mod.user_dict(demo_user), "seeded": seeded}
 
 
@@ -285,7 +298,7 @@ def new_project(body: NewProject, db: Session = Depends(get_db), user: AuthPrinc
 @app.get("/api/projects")
 def list_projects(mine: bool = False, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
     q = db.query(Project).order_by(Project.id.desc())
-    if mine:
+    if mine or (user is not None and user.role != "lead"):
         if user and user.id is not None:
             q = q.filter(Project.owner_id == user.id)
         else:
@@ -308,14 +321,15 @@ def list_projects(mine: bool = False, db: Session = Depends(get_db), user: AuthP
     return out
 
 
-@app.get("/api/projects/{pid}", dependencies=[Depends(auth)])
-def get_project(pid: int, db: Session = Depends(get_db)):
-    return full(db, project_or_404(db, pid))
+@app.get("/api/projects/{pid}")
+def get_project(pid: int, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    return full(db, project_or_404(db, pid, user))
 
 
-@app.delete("/api/projects/{pid}", dependencies=[Depends(auth)])
-def delete_project(pid: int, db: Session = Depends(get_db)):
-    p = project_or_404(db, pid)
+@app.delete("/api/projects/{pid}")
+def delete_project(pid: int, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    p = project_or_404(db, pid, user)
+    require_not_reviewer(user, "delete projects")
     for model in (Change, EmailDraft, Message, ShareLink):
         db.query(model).filter_by(project_id=pid).delete()
     db.delete(p)
@@ -323,9 +337,9 @@ def delete_project(pid: int, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
-@app.get("/api/projects/{pid}/share-link", dependencies=[Depends(auth)])
-def get_share_link(pid: int, db: Session = Depends(get_db)):
-    p = project_or_404(db, pid)
+@app.get("/api/projects/{pid}/share-link")
+def get_share_link(pid: int, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    p = project_or_404(db, pid, user)
     link = pipeline.get_or_create_share_link(db, p)
     return {
         "token": link.token,
@@ -335,9 +349,9 @@ def get_share_link(pid: int, db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/projects/{pid}/share-link", dependencies=[Depends(auth)])
-def create_or_get_share_link(pid: int, db: Session = Depends(get_db)):
-    p = project_or_404(db, pid)
+@app.post("/api/projects/{pid}/share-link")
+def create_or_get_share_link(pid: int, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    p = project_or_404(db, pid, user)
     link = pipeline.get_or_create_share_link(db, p)
     return {
         "token": link.token,
@@ -347,9 +361,9 @@ def create_or_get_share_link(pid: int, db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/projects/{pid}/share-link/revoke", dependencies=[Depends(auth)])
-def revoke_share_link(pid: int, db: Session = Depends(get_db)):
-    p = project_or_404(db, pid)
+@app.post("/api/projects/{pid}/share-link/revoke")
+def revoke_share_link(pid: int, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    p = project_or_404(db, pid, user)
     link = pipeline.revoke_share_link(db, p)
     return {
         "token": link.token,
@@ -365,9 +379,9 @@ class NewMessage(BaseModel):
     kind: str | None = None
 
 
-@app.post("/api/projects/{pid}/messages", dependencies=[Depends(auth)])
-def add_message(pid: int, body: NewMessage, db: Session = Depends(get_db)):
-    p = project_or_404(db, pid)
+@app.post("/api/projects/{pid}/messages")
+def add_message(pid: int, body: NewMessage, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    p = project_or_404(db, pid, user)
     try:
         result = pipeline.process_message(db, p, body.text, body.kind)
     except LLMUnavailable as e:
@@ -395,7 +409,8 @@ def edit_field(
     db: Session = Depends(get_db),
     user: AuthPrincipal | None = Depends(auth),
 ):
-    p = project_or_404(db, pid)
+    p = project_or_404(db, pid, user)
+    require_not_reviewer(user, "edit field values")
     try:
         pipeline.edit_field(
             db,
@@ -426,7 +441,7 @@ def resolve(
     db: Session = Depends(get_db),
     user: AuthPrincipal | None = Depends(auth),
 ):
-    p = project_or_404(db, pid)
+    p = project_or_404(db, pid, user)
     c = db.get(Change, cid)
     if not c or c.project_id != pid or action not in ("approve", "reject"):
         raise HTTPException(404, "Not found")
@@ -445,9 +460,9 @@ def resolve(
     return full(db, p)
 
 
-@app.post("/api/projects/{pid}/email/draft", dependencies=[Depends(auth)])
-def draft(pid: int, db: Session = Depends(get_db)):
-    p = project_or_404(db, pid)
+@app.post("/api/projects/{pid}/email/draft")
+def draft(pid: int, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    p = project_or_404(db, pid, user)
     try:
         e = pipeline.draft_email(db, p)
     except ValueError as ex:
@@ -455,9 +470,9 @@ def draft(pid: int, db: Session = Depends(get_db)):
     return {**full(db, p), "source": e.source, "fail_reason": e.fail_reason}
 
 
-@app.post("/api/projects/{pid}/email/draft/retry", dependencies=[Depends(auth)])
-def retry_draft_ai(pid: int, db: Session = Depends(get_db)):
-    p = project_or_404(db, pid)
+@app.post("/api/projects/{pid}/email/draft/retry")
+def retry_draft_ai(pid: int, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    p = project_or_404(db, pid, user)
     try:
         e, replaced, fail_reason = pipeline.retry_draft_ai(db, p)
     except KeyError:
@@ -477,14 +492,15 @@ class EmailEdit(BaseModel):
     body: str
 
 
-@app.put("/api/emails/{eid}", dependencies=[Depends(auth)])
-def edit_email(eid: int, body: EmailEdit, db: Session = Depends(get_db)):
+@app.put("/api/emails/{eid}")
+def edit_email(eid: int, body: EmailEdit, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
     e = db.get(EmailDraft, eid)
     if not e:
         raise HTTPException(404, "Not found")
+    p = project_or_404(db, e.project_id, user)
     e.subject, e.body = body.subject, body.body
     db.commit()
-    return full(db, db.get(Project, e.project_id))
+    return full(db, p)
 
 
 class ProjectEdit(BaseModel):
@@ -492,9 +508,10 @@ class ProjectEdit(BaseModel):
     customer: str | None = None
 
 
-@app.patch("/api/projects/{pid}", dependencies=[Depends(auth)])
-def edit_project(pid: int, body: ProjectEdit, db: Session = Depends(get_db)):
-    p = project_or_404(db, pid)
+@app.patch("/api/projects/{pid}")
+def edit_project(pid: int, body: ProjectEdit, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    p = project_or_404(db, pid, user)
+    require_not_reviewer(user, "edit project details")
     if body.customer_email is not None:
         p.customer_email = body.customer_email.strip()
     if body.customer is not None:
@@ -507,12 +524,12 @@ class SendEmailBody(BaseModel):
     customer_email: str | None = None
 
 
-@app.post("/api/emails/{eid}/send", dependencies=[Depends(auth)])
-def send(eid: int, body: SendEmailBody | None = None, db: Session = Depends(get_db)):
+@app.post("/api/emails/{eid}/send")
+def send(eid: int, body: SendEmailBody | None = None, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
     e = db.get(EmailDraft, eid)
     if not e:
         raise HTTPException(404, "Not found")
-    p = db.get(Project, e.project_id)
+    p = project_or_404(db, e.project_id, user)
     if body and body.customer_email is not None:
         p.customer_email = body.customer_email.strip()
         db.commit()
@@ -525,9 +542,9 @@ def send(eid: int, body: SendEmailBody | None = None, db: Session = Depends(get_
     return full(db, p)
 
 
-@app.post("/api/projects/{pid}/replies/check", dependencies=[Depends(auth)])
-def check_replies(pid: int, db: Session = Depends(get_db)):
-    p = project_or_404(db, pid)
+@app.post("/api/projects/{pid}/replies/check")
+def check_replies(pid: int, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    p = project_or_404(db, pid, user)
     try:
         r = pipeline.check_replies(db, p)
     except LLMUnavailable as ex:
@@ -550,9 +567,9 @@ class SimulateReplyBody(BaseModel):
     text: str | None = None
 
 
-@app.post("/api/projects/{pid}/replies/simulate", dependencies=[Depends(auth)])
-def simulate_reply(pid: int, body: SimulateReplyBody | None = None, db: Session = Depends(get_db)):
-    p = project_or_404(db, pid)
+@app.post("/api/projects/{pid}/replies/simulate")
+def simulate_reply(pid: int, body: SimulateReplyBody | None = None, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    p = project_or_404(db, pid, user)
     try:
         res = pipeline.simulate_reply(db, p, body.text if body else None)
     except LLMUnavailable as ex:
@@ -567,19 +584,19 @@ def simulate_reply(pid: int, body: SimulateReplyBody | None = None, db: Session 
     return {"result": res, "project": full(db, p)}
 
 
-@app.post("/api/emails/{eid}/sent", dependencies=[Depends(auth)])
-def sent(eid: int, db: Session = Depends(get_db)):
+@app.post("/api/emails/{eid}/sent")
+def sent(eid: int, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
     e = db.get(EmailDraft, eid)
     if not e:
         raise HTTPException(404, "Not found")
-    p = db.get(Project, e.project_id)
+    p = project_or_404(db, e.project_id, user)
     pipeline.mark_sent(db, p, e)
     return full(db, p)
 
 
-@app.get("/api/projects/{pid}/brief", dependencies=[Depends(auth)], response_class=PlainTextResponse)
-def brief(pid: int, db: Session = Depends(get_db)):
-    return pipeline.brief_markdown(db, project_or_404(db, pid))
+@app.get("/api/projects/{pid}/brief", response_class=PlainTextResponse)
+def brief(pid: int, db: Session = Depends(get_db), user: AuthPrincipal | None = Depends(auth)):
+    return pipeline.brief_markdown(db, project_or_404(db, pid, user))
 
 
 # ---------------- public customer confirmation routes (no auth required) ----------------

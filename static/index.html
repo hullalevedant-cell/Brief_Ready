@@ -139,7 +139,7 @@ function login(mode='signin',errMsg=''){
     errMsg?el('div',{class:'banner err',style:'margin-bottom:10px'},errMsg):null,
     mode==='register'?[el('label',{class:'field-lbl'},'Full Name'),name]:null,
     el('label',{class:'field-lbl'},'Email'),email,
-    mode==='register'?[el('label',{class:'field-lbl'},'Role'),role]:null,
+    mode==='register'?[el('label',{class:'field-lbl'},'Role'),role,el('div',{class:'mut',id:'role-demo-note',style:'font-size:12px;margin-top:4px'},'Role selection is for demonstration purposes.')]:null,
     el('label',{class:'field-lbl'},'Password'),pw,
     goBtn,
     legacy));
@@ -200,26 +200,28 @@ async function project(id){
     const names=['Paste request','Review fields','Confirmation email','Customer reply','Ready to build'];
     return el('div',{class:'steps'},names.map((n,i)=>el('div',{class:'step'+(i+1===cur?' on':'')+(i+1<cur?' done':'')},el('b',{},i+1<cur?'\u2713':String(i+1)),n)))}
 
+  function isReviewer(){return USER&&USER.role==='reviewer'}
+
   function topCard(){const P=S.P,s=P.summary,c=s.counts,shareUrl=P.share_token?`${location.origin}/c/${P.share_token}`:'';
     return el('div',{class:'card'},el('div',{class:'row sp'},el('div',{},el('div',{class:'row'},el('h2',{style:'margin:0;font-size:20px'},P.name),P.customer_confirmed_at?el('span',{class:'badge b-confirmed'},'Customer Confirmed'):(P.status==='changes_requested'?el('span',{class:'badge b-unclear'},'Changes Requested'):null)),el('div',{class:'mut'},`${P.type_label}${P.customer?' for '+P.customer:''}  \u2022  Owner: ${P.owner_name||'Unassigned'}`+(P.customer_confirmed_at?`  \u2022  Confirmed ${new Date(P.customer_confirmed_at).toLocaleString()}`:''))),
       el('div',{class:'row'},el('button',{onclick:()=>location.hash='#/'},'All projects'),el('button',{onclick:e=>act(e.target,async()=>copy(await api(`/projects/${id}/brief`),e.target))},'Copy brief'),
         shareUrl?el('button',{id:'share-client-link-btn',onclick:e=>copy(shareUrl,e.target,'Copied!')},'Share Client Link'):null,
         shareUrl?el('button',{id:'preview-client-link-btn',title:'Preview client confirmation page in a new tab',onclick:()=>window.open(shareUrl,'_blank','noopener')},'Preview'):null,
-        el('button',{class:'ghost',onclick:e=>act(e.target,async()=>{if(confirm('Delete this project?')){await api('/projects/'+id,{method:'DELETE'});location.hash='#/'}})},'Delete'))),
+        isReviewer()?null:el('button',{id:'delete-project-btn',class:'ghost',onclick:e=>act(e.target,async()=>{if(confirm('Delete this project?')){await api('/projects/'+id,{method:'DELETE'});location.hash='#/'}})},'Delete'))),
       el('div',{style:'margin:14px 0 4px'},el('div',{class:'bar'},el('i',{style:`width:${s.progress}%`}))),
       el('div',{class:'mut'},`${s.required_closed} of ${s.required} required fields confirmed`+(s.ready?'  |  Ready to build':'')),
       el('div',{class:'tiles'},[['Confirmed',c.confirmed+c.done,'ok'],['Unclear',c.unclear,'warn'],['Awaiting customer',c.awaiting,'aw'],['Missing',c.missing,'miss']].map(([l,n,k])=>el('div',{class:'tile'},el('b',{style:`color:var(--${k})`},String(n)),el('span',{},l)))))}
 
-  function fieldsCard(){const P=S.P;
+  function fieldsCard(){const P=S.P,rev=isReviewer();
     const isOpen=f=>OPEN.includes(f.status),nOpen=P.fields.filter(isOpen).length,nDone=P.fields.length-nOpen;
     const list=P.fields.filter(f=>S.filter==='all'||(S.filter==='open'?isOpen(f):!isOpen(f)));
     const chip=(k,l)=>el('button',{class:'fc'+(S.filter===k?' on':''),onclick:()=>{S.filter=k;draw()}},l);
-    return el('div',{class:'card'},el('h2',{},'Requirements checklist'),el('div',{class:'mut'},'Click any value to edit it. Quotes show the customer\u2019s own words.'),
+    return el('div',{class:'card'},el('h2',{},'Requirements checklist'),el('div',{class:'mut'},rev?'Review fields below. Reviewers can approve or reject pending changes.':'Click any value to edit it. Quotes show the customer\u2019s own words.'),
       el('div',{class:'chips'},chip('all',`All (${P.fields.length})`),chip('open',`Needs attention (${nOpen})`),chip('closed',`Confirmed (${nDone})`)),
-      list.length?list.map(f=>{const v=el('div',{class:'val',contenteditable:'true',spellcheck:'false','data-ph':'Click to add a value'},f.value);
-        v.onblur=()=>{if(v.textContent.trim()!==f.value)act(null,()=>run(`/projects/${id}/fields/${f.key}`,'PATCH',{value:v.textContent}))};
+      list.length?list.map(f=>{const v=rev?el('div',{class:'val',style:'cursor:default'},f.value||''):el('div',{class:'val',contenteditable:'true',spellcheck:'false','data-ph':'Click to add a value'},f.value);
+        if(!rev)v.onblur=()=>{if(v.textContent.trim()!==f.value)act(null,()=>run(`/projects/${id}/fields/${f.key}`,'PATCH',{value:v.textContent}))};
         return el('div',{class:'frow s-'+f.status},el('div',{class:'fhead'},el('b',{},f.label),f.required?null:el('span',{class:'mut'},'optional'),badge(f.status),
-          (f.status==='confirmed'||f.status==='done')?el('button',{class:'ghost s push',onclick:e=>act(e.target,()=>run(`/projects/${id}/fields/${f.key}`,'PATCH',{status:f.status==='done'?'confirmed':'done'}))},f.status==='done'?'Undo done':'Mark done'):null),
+          (!rev&&(f.status==='confirmed'||f.status==='done'))?el('button',{class:'ghost s push',onclick:e=>act(e.target,()=>run(`/projects/${id}/fields/${f.key}`,'PATCH',{status:f.status==='done'?'confirmed':'done'}))},f.status==='done'?'Undo done':'Mark done'):null),
           v,f.quote?el('span',{class:'q'},'\u201c'+f.quote+'\u201d'):null,f.note&&f.status==='unclear'?el('span',{class:'q warnq'},'Vague: '+f.note):null,!f.value?el('div',{class:'mut'},f.hint):null)}):el('div',{class:'empty'},'Nothing here.'))}
 
   function pasteCard(){const box=el('textarea',{placeholder:'Paste the customer\u2019s email or chat message here...'});box.value=S.text;box.oninput=()=>S.text=box.value;

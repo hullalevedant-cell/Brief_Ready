@@ -76,13 +76,21 @@ def decode_token(token: str) -> dict | None:
         return None
 
 
-def set_session_cookie(response: Response, user: User) -> str:
+def is_https_request(request: Request | None) -> bool:
+    if request is None:
+        return False
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or proto == "https"
+
+
+def set_session_cookie(response: Response, user: User, request: Request | None = None) -> str:
     token = create_token(user)
     response.set_cookie(
         key=COOKIE_NAME,
         value=token,
         httponly=True,
         samesite="lax",
+        secure=is_https_request(request),
         path="/",
         max_age=config.JWT_EXPIRY_HOURS * 3600,
     )

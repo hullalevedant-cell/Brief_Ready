@@ -154,33 +154,116 @@ def test_project_ownership_filter_and_audit_trail(monkeypatch):
     assert p_bob["owner_name"] == "Bob Member"
 
     all_for_bob = bob.get("/api/projects").json()
-    assert {p["name"] for p in all_for_bob} == {"Alice Site", "Bob Store"}
+    assert {p["name"] for p in all_for_bob} == {"Bob Store"}
     mine_for_bob = bob.get("/api/projects?mine=true").json()
     assert [p["name"] for p in mine_for_bob] == ["Bob Store"]
 
-    # Bob edits a field, triggers a conflict + ambiguous change on Alice's project, approves one and rejects one
-    pid = p_alice["id"]
-    edited = bob.patch(f"/api/projects/{pid}/fields/goal", json={"value": "Increase bookings"}).json()
-    assert any(h["key"] == "goal" and h["actor_name"] == "Bob Member" for h in edited["history"])
+    # User B (member) cannot read or edit User A's project
+    alice_pid = p_alice["id"]
+    assert bob.get(f"/api/projects/{alice_pid}").status_code == 403
+    assert bob.patch(f"/api/projects/{alice_pid}/fields/goal", json={"value": "Hacked"}).status_code == 403
+    assert bob.delete(f"/api/projects/{alice_pid}").status_code == 403
+    assert bob.post(f"/api/projects/{alice_pid}/messages", json={"text": "hi"}).status_code == 403
+    assert bob.post(f"/api/projects/{alice_pid}/email/draft").status_code == 403
+    assert bob.get(f"/api/projects/{alice_pid}/brief").status_code == 403
+    assert bob.get(f"/api/projects/{alice_pid}/share-link").status_code == 403
+    assert bob.post(f"/api/projects/{alice_pid}/share-link/revoke").status_code == 403
 
-    bob.post(f"/api/projects/{pid}/messages", json={"text": "We need 5 pages."})
-    res = bob.post(f"/api/projects/{pid}/messages", json={"text": "actually 7 pages, budget maybe 20k"}).json()
+    # Lead (Alice) can access all projects and edit/approve/reject on Bob's project
+    all_for_alice = alice.get("/api/projects").json()
+    assert {p["name"] for p in all_for_alice} == {"Alice Site", "Bob Store"}
+
+    bob_pid = p_bob["id"]
+    edited = alice.patch(f"/api/projects/{bob_pid}/fields/goal", json={"value": "Increase bookings"}).json()
+    assert any(h["key"] == "goal" and h["actor_name"] == "Alice Lead" for h in edited["history"])
+
+    bob.post(f"/api/projects/{bob_pid}/messages", json={"text": "We need 5 pages."})
+    res = bob.post(f"/api/projects/{bob_pid}/messages", json={"text": "actually 7 pages, budget maybe 20k"}).json()
     pending = res["project"]["pending"]
     conflict = next(x for x in pending if x["kind"] == "conflict")
     ambiguous = next(x for x in pending if x["kind"] == "ambiguous")
 
-    # Alice approves conflict, Bob rejects ambiguous
-    after_approve = alice.post(f"/api/projects/{pid}/changes/{conflict['id']}/approve").json()
+    after_approve = alice.post(f"/api/projects/{bob_pid}/changes/{conflict['id']}/approve").json()
     assert any(
         h["key"] == "pages" and h["actor_name"] == "Alice Lead" and "Approved by Alice Lead" in h["reason"]
         for h in after_approve["history"]
     )
 
-    after_reject = bob.post(f"/api/projects/{pid}/changes/{ambiguous['id']}/reject").json()
+    after_reject = bob.post(f"/api/projects/{bob_pid}/changes/{ambiguous['id']}/reject").json()
     assert any(
         h["key"] == "budget" and h["status"] == "rejected" and h["actor_name"] == "Bob Member" and "Rejected by Bob Member" in h["reason"]
         for h in after_reject["history"]
     )
+
+
+def test_role_rules_reviewer_and_unauthenticated(monkeypatch):
+    def fake_extract(ptype, fields, message, kind, questions):
+        if kind == "request":
+            return Extraction(items=[FieldItem(key="pages", value="5 pages", quote="5 pages", clarity="clear")])
+        return Extraction(items=[FieldItem(key="pages", value="8 pages", quote="actually 8 pages", clarity="clear")])
+
+    monkeypatch.setattr(extraction, "extract", fake_extract)
+    monkeypatch.setattr(crews, "review_reply", lambda reply, q, props: VerdictSet(verdicts=[]))
+
+    # Unauthenticated gets 401
+    anon = make_client()
+    assert anon.get("/api/projects").status_code == 401
+    assert anon.get("/api/projects/1").status_code == 401
+    assert anon.patch("/api/projects/1/fields/pages", json={"value": "x"}).status_code == 401
+
+    # Lead creates a project
+    lead = make_client()
+    lead.post("/api/auth/register", json={"name": "Lead", "email": "lead@test.app", "password": "password1", "role": "lead"})
+    p_lead = lead.post("/api/projects", json={"name": "Lead Project", "type": "website"}).json()
+
+    # Reviewer creates own project: can view & approve/reject, cannot edit field values or delete
+    rev = make_client()
+    rev.post("/api/auth/register", json={"name": "Rev", "email": "rev@test.app", "password": "password1", "role": "reviewer"})
+    assert rev.get(f"/api/projects/{p_lead['id']}").status_code == 403
+
+    p_rev = rev.post("/api/projects", json={"name": "Rev Project", "type": "website"}).json()
+    rpid = p_rev["id"]
+    assert rev.get(f"/api/projects/{rpid}").status_code == 200
+    assert rev.patch(f"/api/projects/{rpid}/fields/pages", json={"value": "10"}).status_code == 403
+    assert rev.patch(f"/api/projects/{rpid}", json={"customer": "New"}).status_code == 403
+    assert rev.delete(f"/api/projects/{rpid}").status_code == 403
+
+    rev.post(f"/api/projects/{rpid}/messages", json={"text": "We want 5 pages."})
+    res = rev.post(f"/api/projects/{rpid}/messages", json={"text": "actually 8 pages."}).json()
+    cid = res["project"]["pending"][0]["id"]
+    approved = rev.post(f"/api/projects/{rpid}/changes/{cid}/approve")
+    assert approved.status_code == 200
+    assert approved.json()["pending"] == []
+
+
+def test_cookie_security_flags_and_jwt_secret_warning(caplog):
+    import importlib
+    c = make_client()
+
+    # HTTP request: HttpOnly, SameSite=lax, not Secure
+    r_http = c.post("/api/auth/register", json={"name": "U1", "email": "u1@test.app", "password": "password1"})
+    assert r_http.status_code == 200
+    cookie_http = r_http.headers.get("set-cookie", "").lower()
+    assert "httponly" in cookie_http
+    assert "samesite=lax" in cookie_http
+    assert "; secure" not in cookie_http
+
+    # HTTPS request (via X-Forwarded-Proto): includes Secure
+    r_https = c.post(
+        "/api/auth/login",
+        json={"email": "u1@test.app", "password": "password1"},
+        headers={"X-Forwarded-Proto": "https"},
+    )
+    assert r_https.status_code == 200
+    cookie_https = r_https.headers.get("set-cookie", "").lower()
+    assert "httponly" in cookie_https
+    assert "samesite=lax" in cookie_https
+    assert "secure" in cookie_https
+
+    # Default JWT_SECRET with DISABLE_AUTH=False logs a warning on config load
+    with caplog.at_level("WARNING", logger="briefready"):
+        importlib.reload(config)
+    assert any("JWT_SECRET" in rec.message for rec in caplog.records)
 
 
 def test_init_db_migrates_legacy_sqlite_schema(monkeypatch):

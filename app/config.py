@@ -1,3 +1,4 @@
+import logging
 import os
 from dotenv import load_dotenv
 
@@ -12,8 +13,15 @@ GROQ_MODEL = os.getenv("GROQ_MODEL", "").strip() or "openai/gpt-oss-120b"
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip() or "sqlite:///./briefready.db"
 TEAM_PASSWORD = os.getenv("TEAM_PASSWORD", "").strip()
 DISABLE_AUTH = os.getenv("DISABLE_AUTH", "").strip().lower() in ("1", "true", "yes", "on")
-JWT_SECRET = os.getenv("JWT_SECRET", "").strip() or os.getenv("SESSION_SECRET", "").strip() or "briefready-dev-secret-change-in-prod"
+DEFAULT_JWT_SECRET = "briefready-dev-secret-change-in-prod"
+JWT_SECRET = os.getenv("JWT_SECRET", "").strip() or os.getenv("SESSION_SECRET", "").strip() or DEFAULT_JWT_SECRET
 JWT_EXPIRY_HOURS = int(os.getenv("JWT_EXPIRY_HOURS", "").strip() or 168)
+
+if not DISABLE_AUTH and JWT_SECRET == DEFAULT_JWT_SECRET:
+    logging.getLogger("briefready").warning(
+        "JWT_SECRET is using the default placeholder while DISABLE_AUTH is false. "
+        "Set a strong JWT_SECRET environment variable in production."
+    )
 
 # Optional email integration (leave blank to keep copy/paste mode)
 SMTP_USER = os.getenv("SMTP_USER", "").strip()
