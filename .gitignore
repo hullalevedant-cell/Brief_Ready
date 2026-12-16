@@ -1,5 +1,12 @@
 venv/
+.venv/
 .env
 *.db
+*.sqlite
+*.sqlite3
 __pycache__/
+*.pyc
+*.pyo
 .pytest_cache/
+node_modules/
+.DS_Store

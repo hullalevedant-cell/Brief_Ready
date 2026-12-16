@@ -1,107 +1,115 @@
-# BriefReady (Round 2 prototype)
+# BriefReady
 
-Paste a customer's message or email. BriefReady fills a predefined checklist for that project type, shows what is
-**confirmed, unclear or missing**, drafts a **confirmation email**, reads the customer's **reply**, and repeats until the
-brief is complete. It follows the Round 1 flowchart step by step.
+BriefReady turns messy customer emails and messages into a structured, verified requirements checklist (`confirmed`, `unclear`, or `missing`).
+It drafts follow-up confirmation emails, routes ambiguous or conflicting replies to a team approval queue, and tracks every change in an audit history.
+Teams can also share a no-login customer confirmation link (`/c/{token}`) so clients can review what was understood, confirm the brief, or request changes.
 
-## Quick start
+> **Live demo:** https://brief-ready-potb.onrender.com 
+
+## Requirements
+
+- **Python 3.12+** (tested on Python 3.12 and 3.13; see `.python-version`)
+
+## Quick setup (5 commands)
 
 ```bash
 python -m venv venv
-source venv/bin/activate            # Windows: venv\Scripts\activate
+source venv/bin/activate        # Windows PowerShell: .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-cp .env.example .env                # Windows: copy .env.example .env
-# open .env and paste your key:  GROQ_API_KEY=...
+cp .env.example .env            # Windows: copy .env.example .env
 uvicorn app.main:app --reload
 ```
-Open http://localhost:8000
 
-## The .env file (all the blanks you may need to fill)
+Open `http://localhost:8000` in your browser.
+Without `GROQ_API_KEY` set, the app still starts using SQLite and displays a clear banner explaining that AI extraction is disabled until you add a key.
+If you to use it with a api key use the api key given in the round 3 submission document (It will auto expire after 7 days)
 
-| Setting | Needed? | What it is |
+## `.env` settings
+
+| Variable | Default | Description |
 |---|---|---|
-| `GROQ_API_KEY` | Yes | Key from https://console.groq.com/keys |
-| `GROQ_MODEL` | No | Defaults to `openai/gpt-oss-120b` |
-| `DATABASE_URL` | No | Blank = local SQLite file. For PostgreSQL: `postgresql+psycopg2://USER:PASS@HOST:5432/DB` (also `pip install psycopg2-binary`) |
-| `TEAM_PASSWORD` | No | One shared password. Blank = no login |
-| `SMTP_*` | No | Turns on the **Send email** button (587 = STARTTLS, 465 = SSL) |
-| `IMAP_*` | No | Turns on the **Check for reply** button. Blank `IMAP_USER`/`IMAP_PASSWORD` reuse the SMTP ones |
-| `LANGSMITH_API_KEY` | No | Optional tracing |
+| `GROQ_API_KEY` | *(empty)* | Groq API key from `https://console.groq.com/keys` for AI extraction and drafting. |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq model identifier used for extraction and CrewAI agents. |
+| `DATABASE_URL` | `sqlite:///./briefready.db` | Database connection URL; leave blank to use local SQLite. |
+| `DISABLE_AUTH` | `false` | Set to `true` only to disable team login for local automated tests. |
+| `JWT_SECRET` | *(dev placeholder)* | Secret used to sign session JWT cookies; set a strong random value in production. |
+| `JWT_EXPIRY_HOURS` | `168` | Session cookie lifetime in hours (defaults to 7 days). |
+| `TEAM_PASSWORD` | *(empty)* | Optional legacy shared password accepted via `X-Team-Password` header. |
+| `SMTP_HOST` | `smtp.gmail.com` *(if `SMTP_USER` set)* | Outbound SMTP server hostname for sending confirmation emails. |
+| `SMTP_PORT` | `587` | Outbound SMTP port (`587` for STARTTLS, `465` for SSL). |
+| `SMTP_USER` | *(empty)* | SMTP username (e.g. Gmail address) to enable **Send Confirmation Email**. |
+| `SMTP_PASSWORD` | *(empty)* | SMTP password or 16-character Gmail App Password. |
+| `SMTP_FROM` | `SMTP_USER` | Optional sender address override for outbound emails. |
+| `IMAP_HOST` | `imap.gmail.com` *(if `IMAP_USER` set)* | Inbound IMAP server hostname for checking customer replies. |
+| `IMAP_PORT` | `993` | Inbound IMAP SSL port. |
+| `IMAP_USER` | `SMTP_USER` | Inbound IMAP username; defaults to `SMTP_USER` if blank. |
+| `IMAP_PASSWORD` | `SMTP_PASSWORD` | Inbound IMAP password; defaults to `SMTP_PASSWORD` if blank. |
+| `LANGSMITH_API_KEY` | *(empty)* | Optional LangSmith API key for tracing LangChain runs. |
 
-## How the flowchart maps to the code
+## Running the app, demo login, tests, and accuracy script
 
-| Flowchart step | Where it happens |
-|---|---|
-| Team creates a project, picks type, predefined fields load | `app/templates_data.py`, `pipeline.create_project` |
-| Team pastes the customer's message | web page, `POST /api/projects/{id}/messages` |
-| LLM parses the message into fields (value, quote, status) | `app/extraction.py` (**LangChain + Groq**, structured output) |
-| Code verifies every quote | `app/verify.py`, used in `pipeline.process_message` |
-| Fields marked Confirmed / Unclear / Missing; checklist updates | `pipeline.process_message`, `pipeline.summarize` |
-| App drafts the confirmation email | `app/crews.py` **CrewAI** crew (Gap Analyst + Email Writer), `pipeline.draft_email` |
-| Customer replies, team pastes the reply | same paste box (auto-detected as a reply) |
-| Ambiguous answers go to the team | **CrewAI** Reply Reviewer + the "Needs your approval" list |
-| Repeat until all required fields are confirmed | `summarize()["ready"]` |
-| Brief ready | "Copy brief" button, `GET /api/projects/{id}/brief` |
+- **Run the app (with Groq key in `.env`):**
+  ```bash
+  uvicorn app.main:app --reload
+  ```
+- **Run the demo server (no Groq key needed):**
+  ```bash
+  python tests/demo_server.py
+  ```
+  Uses a lightweight rule-based fake instead of Groq so you can click through the UI at `http://localhost:8000`.
+- **Demo login:**
+  On the sign-in screen, click **1-Click Judge Demo Login** to sign in as `Atharv (Demo Lead)` (`demo@briefready.app`) and auto-seed the sample **Gym booking app** project.
+- **Run Python tests (mocked AI, no key required):**
+  ```bash
+  pytest -q
+  ```
+- **Run UI test (against `demo_server.py`):**
+  ```bash
+  python tests/demo_server.py 8766
+  cd tests && npm install jsdom && node ui_test.js
+  ```
+- **Run the accuracy benchmark (25 client requests):**
+  ```bash
+  python tests/accuracy/run.py          # uses live Groq if GROQ_API_KEY is set, else mocked
+  python tests/accuracy/run.py --mock   # force offline mocked run
+  ```
 
-Safeguards: quotes are checked in code, so an invented value is dropped; a new value that disagrees with a confirmed one
-is never applied silently; a general "ok sure" never confirms anything; every change is stored in the change history.
-If the CrewAI step fails, the email falls back to a plain template so the app keeps working.
+## Project structure
 
-## Optional: automatic email
-
-Fill the `SMTP_*` and `IMAP_*` values (for Gmail use `smtp.gmail.com` / `imap.gmail.com` and an App Password), add the
-customer's email address on the project, then:
-
-1. **Send email** sends the confirmation email. The subject gets a tag like `[BR-3]`; keep it when the customer replies.
-2. **Check for reply** reads the inbox for that tag, takes only the customer's new text (quoted history is removed),
-   and runs it through the same parsing and approval steps as a pasted reply. A reply is never read twice.
-
-Without these settings, copy the email and paste the reply by hand. Everything else works the same.
-
-## Try the interface without a Groq key
-
-```bash
-python tests/demo_server.py          # then open http://localhost:8000
+```text
+briefready/
+├── app/
+│   ├── auth.py            # JWT cookie auth, bcrypt passwords, demo user & project seeding
+│   ├── config.py          # Environment configuration and defaults
+│   ├── crews.py           # CrewAI email writer & reply reviewer agents
+│   ├── db.py              # SQLAlchemy models (User, Project, Field, ShareLink, Change, etc.) & migrations
+│   ├── extraction.py      # LangChain + Groq structured field extraction
+│   ├── llm.py             # Groq LLM initialization & availability check
+│   ├── mailer.py          # Optional SMTP/IMAP email send & reply polling
+│   ├── main.py            # FastAPI routes (team API + public /c/{token} confirmation page)
+│   ├── pipeline.py        # Core workflow: extraction, verification, approvals, share links
+│   ├── schemas.py         # Pydantic schemas for structured LLM output
+│   ├── templates_data.py  # Predefined project checklists (website, mobile_app, online_store)
+│   └── verify.py          # Quote verification to prevent hallucinated values
+├── static/
+│   ├── index.html         # Team dashboard & project workspace UI
+│   └── confirm.html       # Legacy client confirmation UI
+├── tests/
+│   ├── accuracy/          # 25-case accuracy dataset and runner (run.py)
+│   ├── demo_server.py     # Offline demo server with rule-based extraction fake
+│   ├── test_auth.py       # Auth, ownership, role rules, and cookie security tests
+│   ├── test_confirm.py    # Public /c/{token} confirmation, revocation, and migration tests
+│   ├── test_pipeline.py   # End-to-end pipeline and fallback tests
+│   └── ui_test.js         # jsdom browser UI test
+├── docs/                  # Accuracy baseline and generated reports
+├── .env.example           # Environment variable template
+├── .gitignore
+├── .python-version
+└── requirements.txt       # Pinned Python dependencies
 ```
-This uses a tiny rule-based fake instead of the AI, only so you can click through the screens. It is not the real extraction.
 
-## Tests
+## Known limitations
 
-`tests/ui_test.js` runs the real page in a simulated browser (jsdom) against the demo server: create a project, paste a
-request, check the fields fill, draft the email, mark it sent, paste a reply, approve a conflict.
-```bash
-python tests/demo_server.py 8766 &   # in one terminal
-cd tests && npm install jsdom && node ui_test.js
-```
-
-Python tests:
-
-```bash
-pytest -q
-```
-The tests replace the AI calls with fakes, so they run without a key. They cover the whole flow, including invented
-quotes, conflicts, approvals, the email cycle and the fallback.
-
-## Running the accuracy test
-
-`tests/accuracy/requests.json` holds 25 varied client requests (websites, mobile apps, online stores, plus Hinglish and vague-time cases) with proposed field labels (`confirmed`, `unclear`, `missing`). Run the parser pipeline across all 25 requests and write `docs/accuracy_report.md`:
-
-```bash
-python tests/accuracy/run.py
-```
-
-- When `GROQ_API_KEY` is set in `.env`, `run.py` uses the live Groq model and compares the results against `docs/accuracy_baseline.md`.
-- Without an API key (or with `--mock`), it falls back to a mocked parser so the script still runs offline:
-
-```bash
-python tests/accuracy/run.py --mock
-```
-
-A fixed 5-case subset also runs inside `pytest -q` with mocked AI (`tests/test_accuracy.py`).
-
-## Not done yet (honest list)
-
-- The email send/read code is tested with mocks only, not against a real mail server.
-- The web page was syntax-checked and served, but not clicked through in a browser.
-- One shared team password, not individual accounts or roles.
-- The live Groq calls need your key; they were not run during development, only the surrounding code and fakes were tested.
+- **Real email not verified:** SMTP/IMAP sending and reply polling are tested with mocks only and have not been verified against a live mail server.
+- **Roles are for demonstration:** Role selection (`lead`, `member`, `reviewer`) during registration is for demonstration purposes.
+- **Shared demo login:** The 1-Click Judge Demo Login uses a single shared demo account (`demo@briefready.app`).
